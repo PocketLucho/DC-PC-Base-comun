@@ -17,7 +17,7 @@ layout(set = 1, binding = 0) uniform sampler2D tex;
 // per polygon
 layout(push_constant) uniform Poly {
 	uint flags;	// texMode 0-1, palBilinear 2, clampU 3, clampV 4, shadInstr 5-6, useAlpha 7, ignoreTexA 8,
-			// offsetOn 9, colorClamp 10, fogCtrl 11-12, gouraud 13, clipInside 14
+			// offsetOn 9, colorClamp 10, fogCtrl 11-12, gouraud 13, clipInside 14, nativeDepth 15
 	int palOffset;
 	uint blendMode;	// src | dst << 3 | shadow enable << 6  (translucent); mode (modifier volumes)
 	int pad;

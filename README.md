@@ -49,6 +49,15 @@ Games so far: Virtua NBA (`vnba/` in its repository) and The House of the Dead 2
 guns, its own BIOS, no ROM header). Online play is offered only for games without light guns (the
 gun positions are not exchanged yet).
 
+## Rendering
+
+OpenGL 4.3 or Vulkan 1.3, both with the same features. Native depth interpolation is on by default
+(cfg `native_depth`): the GPU interpolates in perspective, which avoids the texture glitches Intel GPUs
+showed on HOTD2's floors. "Accurate transparency" (cfg `per_pixel`) sorts translucent fragments per
+pixel; off, translucent polygons are sorted far to near and blended in one pass, much lighter on slow
+GPUs. On first play the program measures 480 frames and, below 45 FPS, turns per-pixel sorting off and
+lowers the internal resolution (1.5x, then 1x; cfg `auto_quality` keeps the step).
+
 ## Building
 
 ```bash

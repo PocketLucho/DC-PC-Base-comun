@@ -4,6 +4,7 @@ layout(location = 2) in vec3 vUvZ;
 layout(location = 3) flat in vec4 vBaseF;
 layout(location = 4) flat in vec4 vOffsF;
 layout(location = 5) flat in uint vSeq;
+layout(location = 6) noperspective in float vZ;
 vec4 vBase, vOffs;
 vec2 vUv;
 float fragZ;
@@ -48,10 +49,10 @@ vec4 shade()
 			&& gl_FragCoord.y >= pc.clipRect.y && gl_FragCoord.y <= pc.clipRect.w)
 		discard;
 	const uint texMode = pc.flags & 3u, shadInstr = (pc.flags >> 5) & 3u, fogCtrl = (pc.flags >> 11) & 3u;
-	fragZ = vUvZ.z;
-	vUv = vUvZ.xy / fragZ;
-	vBase = flag(13) ? vBaseZ / fragZ : vBaseF;
-	vOffs = flag(13) ? vOffsZ / fragZ : vOffsF;
+	fragZ = vZ;
+	vUv = vUvZ.xy / vUvZ.z;
+	vBase = flag(13) ? vBaseZ / vUvZ.z : vBaseF;
+	vOffs = flag(13) ? vOffsZ / vUvZ.z : vOffsF;
 	vec4 color = vBase;
 	if (!flag(7))
 		color.a = 1.0;

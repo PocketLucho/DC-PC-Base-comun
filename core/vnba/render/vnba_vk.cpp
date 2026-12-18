@@ -105,6 +105,7 @@ class VnbaVkRenderer final : public Renderer
 	VkPipelineLayout layout = VK_NULL_HANDLE;
 	VkPipeline pOpaque = VK_NULL_HANDLE, pTrans = VK_NULL_HANDLE, pModvol = VK_NULL_HANDLE, pTrModvol = VK_NULL_HANDLE,
 			pColor = VK_NULL_HANDLE, pResolve = VK_NULL_HANDLE;
+	VkPipeline pTransFast[64] {};	// fast translucency, per blend instruction pair (made when first used)
 	VkSampler palSampler = VK_NULL_HANDLE;
 	std::map<u32, VkSampler> samplers;
 	float maxAnisotropy = 1.f;
@@ -349,7 +350,7 @@ class VnbaVkRenderer final : public Renderer
 
 	enum class VtxIn { Scene, Modvol, None };
 	VkPipeline pipeline(const u32 *vs, size_t vsSize, const u32 *fs, size_t fsSize, VtxIn in, VkPrimitiveTopology topo,
-			bool colorWrite, bool blend, bool depth)
+			bool colorWrite, bool blend, bool depth, int pvrBlend = -1)
 	{
 		VkShaderModule v = module(vs, vsSize), f = module(fs, fsSize);
 		VkPipelineShaderStageCreateInfo st[2] {};
@@ -393,6 +394,16 @@ class VnbaVkRenderer final : public Renderer
 			cb.blendEnable = VK_TRUE;
 			cb.srcColorBlendFactor = cb.srcAlphaBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
 			cb.dstColorBlendFactor = cb.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+			cb.colorBlendOp = cb.alphaBlendOp = VK_BLEND_OP_ADD;
+		}
+		if (pvrBlend >= 0) {	// a PowerVR blend instruction pair: src | dst << 3 ("other colour" = the other operand)
+			static const VkBlendFactor kSrc[8] = { VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,
+				VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA };
+			static const VkBlendFactor kDst[8] = { VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
+				VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_DST_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA };
+			cb.blendEnable = VK_TRUE;
+			cb.srcColorBlendFactor = cb.srcAlphaBlendFactor = kSrc[pvrBlend & 7];
+			cb.dstColorBlendFactor = cb.dstAlphaBlendFactor = kDst[(pvrBlend >> 3) & 7];
 			cb.colorBlendOp = cb.alphaBlendOp = VK_BLEND_OP_ADD;
 		}
 		VkPipelineColorBlendStateCreateInfo cbs { VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
@@ -811,6 +822,7 @@ class VnbaVkRenderer final : public Renderer
 		if (pp.tsp.ColorClamp) pc.flags |= 1 << 10;
 		pc.flags |= (pp.tsp.FogCtrl & 3) << 11;
 		if (pp.pcw.Gouraud) pc.flags |= 1 << 13;
+		if (config::NativeDepthInterpolation) pc.flags |= 1 << 15;
 		s.cull = pp.isp.CullMode >= 2 ? (pp.isp.CullMode == 2 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_FRONT_BIT) : VK_CULL_MODE_NONE;
 		static const VkCompareOp kDepth[8] = { VK_COMPARE_OP_NEVER, VK_COMPARE_OP_LESS, VK_COMPARE_OP_EQUAL, VK_COMPARE_OP_LESS_OR_EQUAL,
 			VK_COMPARE_OP_GREATER, VK_COMPARE_OP_NOT_EQUAL, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_ALWAYS };
@@ -928,6 +940,52 @@ class VnbaVkRenderer final : public Renderer
 		bindSceneGeometry();
 	}
 
+	// fast translucency (weak GPUs): polygons sorted far to near by their average depth (unless the
+	// game presorted them) and blended straight into the colour; translucent modifier volumes left out
+	std::vector<u32> trOrder;
+	std::vector<float> trDepth;
+	void drawTranslucentFast(u32 first, u32 count, bool autosort)
+	{
+		const auto& list = ctx->global_param_tr;
+		trOrder.clear();
+		for (u32 i = first; i < first + count && i < list.size(); i++)
+			if (list[i].count >= 3)
+				trOrder.push_back(i);
+		if (autosort) {
+			trDepth.resize(list.size());
+			for (u32 i : trOrder) {
+				const PolyParam& pp = list[i];
+				float sum = 0; u32 n = 0;
+				for (u32 k = pp.first; k < pp.first + pp.count && k < ctx->idx.size(); k++) {
+					const u32 v = ctx->idx[k];
+					if (v < ctx->verts.size()) { sum += ctx->verts[v].z; n++; }
+				}
+				trDepth[i] = n ? sum / n : 0.f;
+			}
+			std::stable_sort(trOrder.begin(), trOrder.end(), [&](u32 a, u32 b) { return trDepth[a] < trDepth[b]; });
+		}
+		bindSceneGeometry();
+		for (u32 i : trOrder) {
+			const PolyParam& pp = list[i];
+			State s;
+			PolyPC pc;
+			VkDescriptorSet set;
+			polyState(pp, s, pc, set);
+			if (autosort)
+				s.depthOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+			s.depthWrite = false;
+			const int key = (pp.tsp.SrcInstr & 7) | ((pp.tsp.DstInstr & 7) << 3);
+			if (!pTransFast[key])
+				pTransFast[key] = pipeline(SPV(scene_vert), SPV(transfast_frag), VtxIn::Scene, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, true, false, true, key);
+			if (!pTransFast[key])
+				continue;
+			use(pTransFast[key], s);
+			VK.vkCmdBindDescriptorSets(cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &set, 0, nullptr);
+			VK.vkCmdPushConstants(cmd(), layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+			VK.vkCmdDrawIndexed(cmd(), pp.count, 1, pp.first, 0, 0);
+		}
+	}
+
 	void drawTranslucent(u32 first, u32 count, const std::vector<ModifierVolumeParam>& mvList, u32 mvFirst, u32 mvCount)
 	{
 		VK.vkCmdEndRendering(cmd());
@@ -1002,7 +1060,9 @@ class VnbaVkRenderer final : public Renderer
 			drawList(ctx->global_param_op, op, pass.op_count - op, false);
 			drawList(ctx->global_param_pt, 0, ctx->global_param_pt.size(), false);
 			drawModifierVolumes(mvo, pass.mvo_count - mvo);
-			if (pass.tr_count > tr) {
+			if (pass.tr_count > tr && config::PerStripSorting)
+				drawTranslucentFast(tr, pass.tr_count - tr, pass.autosort);
+			else if (pass.tr_count > tr) {
 				const bool shared = pass.mv_op_tr_shared;
 				drawTranslucent(tr, pass.tr_count - tr,
 						shared ? ctx->global_param_mvo : ctx->global_param_mvo_tr,
@@ -1206,6 +1266,8 @@ public:
 		for (auto& [k, s] : samplers) VK.vkDestroySampler(host->device, s, nullptr);
 		samplers.clear();
 		VK.vkDestroySampler(host->device, palSampler, nullptr);
+		for (VkPipeline& p : pTransFast)
+			if (p) { VK.vkDestroyPipeline(host->device, p, nullptr); p = VK_NULL_HANDLE; }
 		VkPipeline ps[] = { pOpaque, pTrans, pModvol, pTrModvol, pColor, pResolve };
 		for (VkPipeline p : ps) if (p) VK.vkDestroyPipeline(host->device, p, nullptr);
 		VK.vkDestroyPipelineLayout(host->device, layout, nullptr);

@@ -38,6 +38,11 @@ Option<int64_t> PixelBufferSize("", 512_MB);
 IntOption TextureUpscale("", 1);
 Option<bool> DumpTextures("", false);
 Option<bool> FixUpscaleBleedingEdge("", true);
+// translucent polygons sorted per polygon and blended directly (fast, for weak GPUs), not per pixel
+Option<bool> PerStripSorting("", false);
+// perspective-correct interpolation by the GPU (w = 1/z) instead of by hand: avoids texture
+// glitches on some GPUs (Intel), as Flycast's option
+Option<bool> NativeDepthInterpolation("", true);
 Option<float> ExtraDepthScale("", 1.f);
 IntOption Sh4Clock("", 200);
 

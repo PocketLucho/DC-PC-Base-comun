@@ -180,6 +180,8 @@ static int editing = -1;	// online page: the text row being typed (VR_NET_ADDR /
 static std::string editBuf;
 static std::string pendingNotice;	// shown in the menu when it is open
 static bool noticeShown;
+static std::string osdNotice;	// a message over the game for a few seconds
+static Uint32 osdNoticeUntil;
 static bool useVk;	// graphics option "Vulkan" (vk_present.cpp), OpenGL otherwise
 static bool gameLoaded, running;	// running = the game has been started from the launcher
 static std::string romPath;
@@ -586,7 +588,8 @@ static std::map<std::string, std::string> coreOptions()
 	std::map<std::string, std::string> o;
 	o["reicast_internal_resolution"] = kResOpt[std::clamp(cfg.geti("res", 2), 0, 7)];
 	o["reicast_widescreen_hack"] = cfg.getb("widescreen", true) ? "enabled" : "disabled";
-	o["reicast_alpha_sorting"] = "per-pixel (accurate)";
+	o["reicast_alpha_sorting"] = cfg.getb("per_pixel", true) ? "per-pixel (accurate)" : "per-strip (fast)";
+	o["reicast_native_depth_interpolation"] = cfg.getb("native_depth", true) ? "enabled" : "disabled";
 	o["reicast_oit_layers"] = "64";
 	o["reicast_region"] = kRegionOpt[std::clamp(cfg.geti("region", 1), 0, 3)];
 	o["reicast_threaded_rendering"] = getenv("VNBA_SYNC_RENDER") ? "disabled" : "enabled";	// tests: deterministic frames
@@ -928,7 +931,7 @@ public:
 		case VR_FPS: cfg.set("show_fps", onOff(cfg.getb("show_fps", false))); break;
 		case VR_SORT:
 			cfg.set("per_pixel", onOff(cfg.getb("per_pixel", true)));
-			msg = T("Se aplica la próxima vez que abras el programa", "Applies the next time the program starts");
+			optionsChanged = true;	// at once (the renderer reads it every frame)
 			break;
 		case VR_API:
 			cfg.set("gfx", std::string(cfg.gets("gfx", "opengl") == "vulkan" ? "opengl" : "vulkan"));
@@ -1525,7 +1528,47 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 				fpsStart = now;
 			}
 		}
+		// automatic quality: the first times the game runs, measure its speed; if this PC cannot keep
+		// up, the fast transparencies (step 1) and then the native resolution (step 2), once each
+		{
+			static int stage = -1;
+			static Uint64 measureStart;
+			static int measured;
+			if (stage < 0) stage = getenv("VNBA_SHOT") ? 2 : std::clamp(cfg.geti("auto_quality", 0), 0, 2);
+			const bool measuring = stage < 2 && running && !inMenu && runFrame && gameFrames >= 600
+#ifdef VNBA_NETPLAY
+					&& !netplay::running()
+#endif
+					;
+			if (!measuring) measured = 0;
+			else if (measured++ == 0) measureStart = SDL_GetPerformanceCounter();
+			else if (measured == 481) {
+				const double rate = 480.0 * freq / (double)(SDL_GetPerformanceCounter() - measureStart);
+				if (rate < 45.0 && stage == 0 && (cfg.getb("per_pixel", true) || cfg.geti("res", 2) > 1)) {
+					cfg.set("per_pixel", 0);
+					cfg.set("res", std::min(cfg.geti("res", 2), 1));
+					optionsChanged = true;
+					osdNotice = host.T("Equipo lento: transparencias rápidas y resolución 1,5x (Ajustes > Vídeo)",
+							"Slow PC: fast transparency and 1.5x resolution (Settings > Video)");
+					osdNoticeUntil = SDL_GetTicks() + 7000;
+					stage = 1;
+				}
+				else if (rate < 45.0 && stage <= 1 && cfg.geti("res", 2) > 0) {
+					cfg.set("res", 0);
+					optionsChanged = true;
+					osdNotice = host.T("Equipo lento: resolución nativa 1x (Ajustes > Vídeo)", "Slow PC: native 1x resolution (Settings > Video)");
+					osdNoticeUntil = SDL_GetTicks() + 7000;
+					stage = 2;
+				}
+				else
+					stage = 2;	// fast enough, or nothing left to lower
+				cfg.set("auto_quality", stage);
+				cfg.save();
+				measured = 0;
+			}
+		}
 		std::string osdText = cfg.getb("show_fps", false) ? fpsText : "";
+		if (SDL_GetTicks() < osdNoticeUntil) osdText = osdNotice;
 #ifdef VNBA_NETPLAY
 		if (netplay::running()) {	// online: the round trip, or that we wait for the other player
 			std::string n = netWaiting ? host.T("Esperando al otro jugador…", "Waiting for the other player…")

@@ -183,6 +183,9 @@ void readOptions(bool startup)
 	config::DelayFrameSwapping = enabled("reicast_delay_frame_swapping", false);
 	config::AnisotropicFiltering = choice("reicast_anisotropic_filtering", { "off", "2", "4", "8", "16" }, 0);
 	config::TextureFiltering = choice("reicast_texture_filtering", { "default", "nearest", "linear" }, 0);
+	if (const char *v = variable("reicast_alpha_sorting"))	// per-pixel (accurate) or fast
+		config::PerStripSorting = strncmp(v, "per-pixel", 9) != 0;
+	config::NativeDepthInterpolation = enabled("reicast_native_depth_interpolation", true);
 	if (startup) {
 		// these take effect when the game starts
 		config::ThreadedRendering = enabled("reicast_threaded_rendering", true);

@@ -77,9 +77,11 @@ layout(location = 2) in vec4 inOffs;
 layout(location = 3) in vec2 inUv;
 uniform mat4 ndcMat;
 uniform float invMaxZ;
+uniform bool nativeDepth;
 out vec4 vBaseZ;	// attributes pre-multiplied by z (= 1/w), divided per pixel (w = 1: linear in screen space)
 out vec4 vOffsZ;
 out vec3 vUvZ;	// uv * z, z
+noperspective out float vZ;	// z = 1/w, linear in screen space (fog)
 flat out vec4 vBaseF;		// flat shading: the last vertex's colours, like the hardware
 flat out vec4 vOffsF;
 flat out uint vSeq;		// provoking vertex: vertices are numbered in submission order
@@ -91,13 +93,25 @@ void main()
 	// perspective correction of the attributes by hand. Depth is z/maxZ (clip control 0..1,
 	// float buffer): linear in screen space and nearer = larger, like the hardware's
 	float z = p.z;
-	vBaseZ = inBase * z;
-	vOffsZ = inOffs * z;
-	vUvZ = vec3(inUv * z, z);
+	vZ = z;
 	vBaseF = inBase;
 	vOffsF = inOffs;
 	vSeq = uint(gl_VertexID);
-	gl_Position = vec4(p.xy, z * invMaxZ, 1.0);
+	if (nativeDepth) {
+		// "native depth interpolation": clip w = 1/z, so the GPU interpolates the attributes with
+		// perspective correction itself (more precise on some GPUs); clip z = invMaxZ keeps the
+		// window depth z/maxZ, linear in screen space as before
+		vBaseZ = inBase;
+		vOffsZ = inOffs;
+		vUvZ = vec3(inUv, 1.0);
+		gl_Position = vec4(p.xy / z, invMaxZ, 1.0 / z);
+	}
+	else {
+		vBaseZ = inBase * z;
+		vOffsZ = inOffs * z;
+		vUvZ = vec3(inUv * z, z);
+		gl_Position = vec4(p.xy, z * invMaxZ, 1.0);
+	}
 })";
 
 // shared shading code: the PowerVR texture/shading pipeline for one polygon
@@ -119,6 +133,7 @@ uniform bool gouraud;
 in vec4 vBaseZ;
 in vec4 vOffsZ;
 in vec3 vUvZ;
+noperspective in float vZ;
 flat in vec4 vBaseF;
 flat in vec4 vOffsF;
 flat in uint vSeq;
@@ -165,10 +180,10 @@ vec4 shade()
 	if (clipInside && gl_FragCoord.x >= clipRect.x && gl_FragCoord.x <= clipRect.z
 			&& gl_FragCoord.y >= clipRect.y && gl_FragCoord.y <= clipRect.w)
 		discard;
-	fragZ = vUvZ.z;
-	vUv = vUvZ.xy / fragZ;
-	vBase = gouraud ? vBaseZ / fragZ : vBaseF;
-	vOffs = gouraud ? vOffsZ / fragZ : vOffsF;
+	fragZ = vZ;
+	vUv = vUvZ.xy / vUvZ.z;
+	vBase = gouraud ? vBaseZ / vUvZ.z : vBaseF;
+	vOffs = gouraud ? vOffsZ / vUvZ.z : vOffsF;
 	vec4 color = vBase;
 	if (!useAlpha)
 		color.a = 1.0;
@@ -202,6 +217,12 @@ vec4 shade()
 const char *kOpaqueFS = R"(
 layout(location = 0) out vec4 outColor;
 void main() { outColor = vec4(shade().rgb, 1.0); }
+)";
+
+// fast translucency: the shaded fragment, blended by the GPU's fixed function
+const char *kTransFastFS = R"(
+layout(location = 0) out vec4 outColor;
+void main() { outColor = shade(); }
 )";
 
 // translucent: store the shaded fragment in the pixel's list (depth tested against the opaque scene)
@@ -473,12 +494,12 @@ struct Target {
 // ------------------------------------------------------------------ renderer
 struct Uniforms {
 	GLint ndcMat, invMaxZ, texMode, tex, palTex, palOffset, palBilinear, clampUV, gouraud, clipInside, clipRect, shadInstr, useAlpha, ignoreTexA, offsetOn, colorClamp;
-	GLint fogCtrl, fogDensity, fogTable, fogColRam, fogColVert, fogClampMin, fogClampMax, maxNodes, blendMode;
+	GLint fogCtrl, fogDensity, fogTable, fogColRam, fogColVert, fogClampMin, fogClampMax, maxNodes, blendMode, nativeDepth;
 	void get(GLuint p)
 	{
 #define U(n) n = glGetUniformLocation(p, #n);
 		U(ndcMat) U(invMaxZ) U(texMode) U(tex) U(palTex) U(palOffset) U(palBilinear) U(clampUV) U(gouraud) U(clipInside) U(clipRect) U(shadInstr) U(useAlpha) U(ignoreTexA) U(offsetOn)
-		U(colorClamp) U(fogCtrl) U(fogDensity) U(fogColRam) U(fogColVert) U(fogClampMin) U(fogClampMax) U(maxNodes) U(blendMode)
+		U(colorClamp) U(fogCtrl) U(fogDensity) U(fogColRam) U(fogColVert) U(fogClampMin) U(fogClampMax) U(maxNodes) U(blendMode) U(nativeDepth)
 #undef U
 		fogTable = glGetUniformLocation(p, "fogTable[0]");
 	}
@@ -486,6 +507,8 @@ struct Uniforms {
 
 class VnbaGLRenderer final : public Renderer
 {
+	GLuint progTransFast = 0;
+	Uniforms uTf {};
 	GLuint progOpaque = 0, progTrans = 0, progResolve = 0, progColor = 0, progModvol = 0, progCopy = 0, progClearHeads = 0, progTrModvol = 0;
 	Uniforms uOp {}, uTr {};
 	GLuint vao = 0, vbo = 0, ibo = 0, mvVao = 0, mvVbo = 0, quadVao = 0;
@@ -527,6 +550,7 @@ class VnbaGLRenderer final : public Renderer
 		ctx->fog_clamp_min.getRGBAColor(c); glUniform4fv(u.fogClampMin, 1, c);
 		ctx->fog_clamp_max.getRGBAColor(c); glUniform4fv(u.fogClampMax, 1, c);
 		glUniform1ui(u.maxNodes, maxNodes);
+		glUniform1i(u.nativeDepth, config::NativeDepthInterpolation ? 1 : 0);
 	}
 
 	void setPolyState(const PolyParam& pp, const Uniforms& u)
@@ -782,7 +806,9 @@ class VnbaGLRenderer final : public Renderer
 			glDisable(GL_STENCIL_TEST);
 			drawModifierVolumes(mvo, pass.mvo_count - mvo);
 			// translucent: into the A-buffer, depth tested against the opaque scene, no colour writes
-			if (pass.tr_count > tr)
+			if (pass.tr_count > tr && config::PerStripSorting)
+				drawTranslucentFast(tr, pass.tr_count - tr, pass.autosort);
+			else if (pass.tr_count > tr)
 			{
 				// translucent modifier volumes: the opaque list's when shared, else their own
 				const bool shared = pass.mv_op_tr_shared;
@@ -795,6 +821,51 @@ class VnbaGLRenderer final : public Renderer
 		}
 		glDisable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
 		glBindVertexArray(0);
+	}
+
+	// fast translucency (weak GPUs): polygons sorted far to near by their average depth (unless the
+	// game presorted them) and blended straight into the colour, no per-pixel lists; translucent
+	// modifier volumes are left out
+	std::vector<u32> trOrder;
+	std::vector<float> trDepth;
+	void drawTranslucentFast(u32 first, u32 count, bool autosort)
+	{
+		const auto& list = ctx->global_param_tr;
+		trOrder.clear();
+		for (u32 i = first; i < first + count && i < list.size(); i++)
+			if (list[i].count >= 3 && list[i].first != debugSkipFirst)
+				trOrder.push_back(i);
+		if (autosort) {
+			trDepth.resize(list.size());
+			for (u32 i : trOrder) {
+				const PolyParam& pp = list[i];
+				float sum = 0; u32 n = 0;
+				for (u32 k = pp.first; k < pp.first + pp.count && k < ctx->idx.size(); k++) {
+					const u32 v = ctx->idx[k];
+					if (v < ctx->verts.size()) { sum += ctx->verts[v].z; n++; }
+				}
+				trDepth[i] = n ? sum / n : 0.f;
+			}
+			// z = 1/w: smaller is farther, drawn first
+			std::stable_sort(trOrder.begin(), trOrder.end(), [&](u32 a, u32 b) { return trDepth[a] < trDepth[b]; });
+		}
+		setCommonUniforms(progTransFast, uTf);
+		glBindVertexArray(vao);
+		glDepthMask(GL_FALSE);
+		glEnable(GL_BLEND);
+		// PowerVR blend instructions; "other colour" is the destination for the source factor
+		static const GLenum kSrc[8] = { GL_ZERO, GL_ONE, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA };
+		static const GLenum kDst[8] = { GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA };
+		for (u32 i : trOrder) {
+			const PolyParam& pp = list[i];
+			setPolyState(pp, uTf);
+			glBlendFunc(kSrc[pp.tsp.SrcInstr & 7], kDst[pp.tsp.DstInstr & 7]);
+			if (autosort)
+				glDepthFunc(GL_GEQUAL);	// auto-sorted polygons are only tested against the opaque scene
+			glDrawElements(GL_TRIANGLE_STRIP, pp.count, GL_UNSIGNED_INT, (void *)(uintptr_t)(pp.first * sizeof(u32)));
+		}
+		glDisable(GL_BLEND);
+		glDepthMask(GL_TRUE);
 	}
 
 	bool pendingTranslucent = false;
@@ -895,6 +966,12 @@ class VnbaGLRenderer final : public Renderer
 		glDisable(GL_BLEND);
 		glActiveTexture(GL_TEXTURE0);
 		glBindTexture(GL_TEXTURE_2D, srcColor);
+		if (!pendingTranslucent && config::PerStripSorting) {	// fast mode: nothing to sort, a plain copy
+			glUseProgram(progCopy);
+			glUniform1i(glGetUniformLocation(progCopy, "tex"), 0);
+			fullscreen(progCopy, flip);
+			return;
+		}
 		if (!pendingTranslucent) {	// nothing translucent: a plain copy
 			ensureABuffer(w, h);
 			clearHeads();
@@ -928,16 +1005,18 @@ public:
 		const std::string head = "#version 430 core\n";
 		progOpaque = compileProgram(kVertex, head + kShading + kOpaqueFS);
 		progTrans = compileProgram(kVertex, head + kShading + kTranslucentFS);
+		progTransFast = compileProgram(kVertex, head + kShading + kTransFastFS);
 		progResolve = compileProgram(kQuadVS, resolveSource());
 		progColor = compileProgram(kQuadVS, kColorFS);
 		progModvol = compileProgram(kModvolVS, kColorFS);
 		progTrModvol = compileProgram(kModvolVS, kTrModvolFS);
 		progCopy = compileProgram(kQuadVS, kCopyFS);
 		progClearHeads = compileProgram(kQuadVS, kClearHeadsFS);
-		if (!progClearHeads || !progOpaque || !progTrans || !progResolve || !progColor || !progModvol || !progCopy || !progTrModvol)
+		if (!progTransFast || !progClearHeads || !progOpaque || !progTrans || !progResolve || !progColor || !progModvol || !progCopy || !progTrModvol)
 			return false;
 		uOp.get(progOpaque);
 		uTr.get(progTrans);
+		uTf.get(progTransFast);
 
 		glGenVertexArrays(1, &vao);
 		glGenBuffers(1, &vbo);
@@ -985,7 +1064,7 @@ public:
 		cache.clear();
 		main.release();
 		rtt.release();
-		GLuint progs[] = { progOpaque, progTrans, progResolve, progColor, progModvol, progCopy, progTrModvol };
+		GLuint progs[] = { progOpaque, progTrans, progTransFast, progResolve, progColor, progModvol, progCopy, progTrModvol };
 		for (GLuint p : progs) if (p) glDeleteProgram(p);
 		GLuint bufs[] = { vbo, ibo, mvVbo, nodeBuf, counterBuf };
 		glDeleteBuffers(5, bufs);
