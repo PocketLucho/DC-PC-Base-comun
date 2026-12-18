@@ -26,6 +26,10 @@
 float vnba_sprite_squeeze = 1.f;
 float vnba_sprite_keep_z = 0.f;
 bool vnba_sprite_fill_edges = true;
+// full-screen sprite layers (fades, blurs) keep covering the whole wide frame (the game's patches)
+bool vnba_sprite_keep_fullscreen = false;
+// the game's patches may adjust every finished polygon strip (2D drawn as polygons, letterbox bars)
+void (*vnba_poly_hook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 #else
 extern float vnba_sprite_squeeze;	// ta_vtx.cpp
 extern float vnba_sprite_keep_z;
@@ -373,6 +377,8 @@ private:
 	{
 		PolyParam& p = *pp();
 		p.count = r.verts.size() - p.first;
+		if (vnba_poly_hook != nullptr && p.count > 0)
+			vnba_poly_hook(&r.verts[p.first], p.count, list, &p);
 		if (p.count > 0) {
 			PolyParam copy = p;
 			ppList->push_back(copy);
@@ -505,7 +511,25 @@ private:
 		// vnba_sprite_keep_z) already follow the widened view and keep their place.
 		int edges = 0;
 		Vertex quad[4];
-		const bool keep = vnba_sprite_keep_z != 0.f && std::fabs(cv[2].z - vnba_sprite_keep_z) < 0.01f;
+		bool keep = vnba_sprite_keep_z != 0.f && std::fabs(cv[2].z - vnba_sprite_keep_z) < 0.01f;
+		if (vnba_sprite_squeeze != 1.f && vnba_sprite_keep_fullscreen) {
+			// full-screen layers (fades, blurs) must keep covering the whole wide frame; a
+			// full-screen layer positioned through the (16:9) camera covers only the middle 3/4:
+			// widen it back to the whole frame
+			float minx = cv[0].x, maxx = cv[0].x, miny = cv[0].y, maxy = cv[0].y;
+			for (int i = 1; i < 4; i++) {
+				minx = std::min(minx, cv[i].x); maxx = std::max(maxx, cv[i].x);
+				miny = std::min(miny, cv[i].y); maxy = std::max(maxy, cv[i].y);
+			}
+			if (minx <= 1.f && maxx >= 639.f)
+				keep = true;
+			else if (miny <= 1.f && maxy >= 479.f && std::fabs((minx + maxx) * 0.5f - 320.f) < 2.f
+					&& minx > 1.f && maxx - minx >= 640.f * vnba_sprite_squeeze - 8.f) {
+				for (int i = 0; i < 4; i++)
+					cv[i].x = 320.f + (cv[i].x - 320.f) / vnba_sprite_squeeze;
+				keep = true;
+			}
+		}
 		if (vnba_sprite_squeeze != 1.f && !keep) {
 			float minx = cv[0].x, maxx = cv[0].x;
 			for (int i = 1; i < 4; i++) {
