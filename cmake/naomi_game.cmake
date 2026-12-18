@@ -1,0 +1,31 @@
+# NAOMI recompilation base: the game being built.
+#
+# NAOMI_GAME_DIR is the game's folder. It holds:
+#   game.env      names shared by the program, the builder and the packages (KEY=value lines)
+#   game/*.cpp    the game's profile (vnba::game::profile(), see core/vnba/game/vnba_game.h)
+#   res/game.rc   Windows icon and version information (optional)
+# This file reads game.env into NAOMI_GAME_<KEY> variables and NAOMI_GAME_DEFINITIONS
+# (compile definitions NAOMI_GAME_<KEY>="value" for the game's sources).
+if(NOT NAOMI_GAME_DIR)
+	message(FATAL_ERROR "Set NAOMI_GAME_DIR to the game's folder (the one with game.env)")
+endif()
+get_filename_component(NAOMI_GAME_DIR "${NAOMI_GAME_DIR}" ABSOLUTE)
+if(NOT EXISTS "${NAOMI_GAME_DIR}/game.env")
+	message(FATAL_ERROR "${NAOMI_GAME_DIR}/game.env not found")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NAOMI_GAME_DIR}/game.env")
+file(STRINGS "${NAOMI_GAME_DIR}/game.env" _lines REGEX "^[A-Z_]+=")
+set(NAOMI_GAME_DEFINITIONS "")
+foreach(_l IN LISTS _lines)
+	string(REGEX MATCH "^([A-Z_]+)=(.*)$" _m "${_l}")
+	set(_k "${CMAKE_MATCH_1}")
+	string(REGEX REPLACE "^\"(.*)\"$" "\\1" _v "${CMAKE_MATCH_2}")
+	set(NAOMI_${_k} "${_v}")
+	list(APPEND NAOMI_GAME_DEFINITIONS "NAOMI_${_k}=\"${_v}\"")
+endforeach()
+foreach(_k GAME_ID GAME_TITLE GAME_EXE GAME_PKG GAME_ROM_ZIP GAME_BIOS_ZIP GAME_REPO)
+	if(NOT DEFINED NAOMI_${_k})
+		message(FATAL_ERROR "game.env: ${_k} is missing")
+	endif()
+endforeach()
+file(GLOB NAOMI_GAME_SOURCES CONFIGURE_DEPENDS "${NAOMI_GAME_DIR}/game/*.cpp")

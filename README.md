@@ -1,0 +1,71 @@
+# NAOMI Recomp Base
+
+The common base of the Sega NAOMI static recompilations by Pocket_lucho with Claude (Virtua NBA,
+and next The House of the Dead 2). A game's repository includes this folder as `base/` and adds
+only what belongs to the game.
+
+What the base provides:
+
+* **Runtime** (`core/vnba`, `core/hw/sh4/aot`, `runtime/`): the emulated NAOMI board (SH-4 for
+  what is not precompiled, memory, PowerVR2 renderer for OpenGL 4.3 and Vulkan 1.3, AICA sound with
+  its ARM7, Maple/JVS, cartridge and BIOS loader, EEPROM), the executor of the recompiled blocks and
+  the BIOS-free boot snapshot.
+* **Code generator** (`core/vnba/gen`): turns the game's program into C++ blocks on the player's PC
+  (the program runs it when started with `VNBA_GENERATE`); `vnba_gen_version.h` is its version,
+  stamped into every game module.
+* **Program** (`program/`): window, presentation (aspect, widescreen, FXAA), audio, keyboard and
+  gamepad with remapping, settings file, save states, cheats, menus (`core/ui/vnba`), online play
+  for two (lockstep, UDP 19713) and the updater (GitHub releases).
+* **Builder templates** (`builder/`): the scripts that build the game module from the player's
+  ROM (Windows: llvm-mingw, downloaded once; Linux: g++/clang++ or a portable Zig).
+* **Packaging** (`tools/package_windows.sh`, `tools/package_linux.sh`) and test tools
+  (`tools/sh4_fuzz`, `tools/arm7_fuzz` against Flycast's interpreters in `tools/flycast_ref`,
+  `tools/host/lr_headless.cpp`, `tools/make_test_gen.sh`).
+
+Nothing derived from any game is part of the base.
+
+## A game's folder
+
+```
+<game>/
+  game.env        names: GAME_ID, GAME_TITLE, GAME_EXE, GAME_PKG, GAME_LAUNCHER, GAME_ROM_ZIP,
+                  GAME_BIOS_ZIP, GAME_REPO (owner/name on GitHub, for the updater)
+  game/game.cpp   the game's profile: vnba::game::profile() (see core/vnba/game/vnba_game.h)
+  seeds.txt       code entry points that guide the generator (addresses only)
+  res/game.rc     Windows icon and version information (optional)
+  docs/           LEEME.txt, README.txt, LEEME-linux.txt, README-linux.txt (copied into the packages)
+```
+
+The profile (`core/vnba/game/vnba_game.h`) tells the base everything that differs between games:
+names, ROM sets (MAME names and CRCs), BIOS files and the zip they come in, the game's entry point
+and program area, the BIOS ranges the game still reads after its entry point, the I/O board inputs,
+built-in cheats, and the optional widescreen patches (`applyPatches`, `runHook`).
+
+## Building
+
+```bash
+# the program, for development (Linux)
+cmake -S base/program -B build -G Ninja -DNAOMI_GAME_DIR=$PWD/<game> -DCMAKE_BUILD_TYPE=Release
+ninja -C build                       # -> build/<GAME_EXE>
+
+# the release packages (program + builder, no game code)
+LLVM_MINGW=/path/to/llvm-mingw-20251104-ucrt-ubuntu-22.04-x86_64 base/tools/package_windows.sh <game> dist
+base/tools/package_linux.sh <game> dist   # -> dist/<GAME_PKG>-win64.zip, dist/<GAME_PKG>-linux-x64.tar.gz
+
+# the runtime as a libretro core, for the test host
+cmake -S base/runtime -B build-runtime -DNAOMI_GAME_DIR=$PWD/<game> && cmake --build build-runtime
+```
+
+`VNBA_VERSION=<tag>` builds the release tag into the program; the updater compares it with the
+game's latest GitHub release and downloads the package named `<GAME_PKG>-win64.zip` or
+`<GAME_PKG>-linux-x64.tar.gz` (keep these names stable between releases).
+
+Submodules: SDL, Vulkan-Headers, VulkanMemoryAllocator and libchdr (for its zlib) under `core/deps`;
+clone with `--recursive`.
+
+## Origin and license
+
+The project started as a fork of [Flycast](https://github.com/flyinghead/flycast) (see
+`README.flycast.md`). Of Flycast the base keeps its SH-4 opcode table, some headers, and its
+interpreters as the fuzzers' reference. GNU GPL v2 (`LICENSE`). Menu fonts: Orbitron and Rajdhani,
+SIL Open Font License 1.1 (`core/ui/vnba/fonts`).
