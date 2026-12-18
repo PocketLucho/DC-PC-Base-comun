@@ -344,6 +344,38 @@ static Uint32 gunPadUsed;	// last time the gamepad aimed (the mouse takes over w
 static float gamePictureAspect();
 // the game picture's rectangle in window coordinates (points)
 static void gamePictureRect(float& x0, float& y0, float& w, float& h);
+static SDL_GameController *pad2;	// a second gamepad (player 2's light gun)
+static bool gun2FirstPad();		// setting: player 2 aims with the first gamepad (player 1: the mouse)
+// the gamepad that aims player 'p''s gun (nullptr: none)
+static SDL_GameController *gunPad(int p)
+{
+	if (vnba::game::profile().lightGuns <= p) return nullptr;
+	if (p == 0) return pad2 || !gun2FirstPad() || vnba::game::profile().lightGuns < 2 ? pad : nullptr;
+	return pad2 ? pad2 : gun2FirstPad() ? pad : nullptr;
+}
+// a gamepad aims a gun: either stick moves the crosshair, A / R2 fire, B / L2 reload
+static bool aimWithPad(Gun& g, SDL_GameController *c, bool& trig, bool& reload)
+{
+	trig = reload = false;
+	if (!c) return false;
+	float ax = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX) / 32767.f;
+	float ay = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY) / 32767.f;
+	const float rx = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTX) / 32767.f;
+	const float ry = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY) / 32767.f;
+	if (std::fabs(rx) + std::fabs(ry) > std::fabs(ax) + std::fabs(ay)) { ax = rx; ay = ry; }
+	auto dz = [](float v) { return std::fabs(v) < 0.18f ? 0.f : v; };
+	bool moved = false;
+	if (dz(ax) != 0 || dz(ay) != 0) {
+		g.x = std::clamp(std::clamp(g.x, 0.f, 1.f) + dz(ax) * std::fabs(ax) * 0.03f, 0.f, 1.f);
+		g.y = std::clamp(std::clamp(g.y, 0.f, 1.f) + dz(ay) * std::fabs(ay) * 0.04f, 0.f, 1.f);
+		g.in = true;
+		moved = true;
+	}
+	trig = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000 || SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A);
+	reload = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000 || SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B);
+	return moved;
+}
+static uint16_t padBits2;	// player 2's buttons (START, coin) from its gamepad
 static void updateGuns(bool active)
 {
 	if (vnba::game::profile().lightGuns <= 0) return;
@@ -356,24 +388,8 @@ static void updateGuns(bool active)
 	const bool mouseMoved = mx != lastMx || my != lastMy;
 	lastMx = mx; lastMy = my;
 	bool padTrig = false, padReload = false;
-	if (pad) {
-		// either stick aims (the joystick has no other use in a light gun game)
-		float ax = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX) / 32767.f;
-		float ay = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY) / 32767.f;
-		const float rx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX) / 32767.f;
-		const float ry = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY) / 32767.f;
-		if (std::fabs(rx) + std::fabs(ry) > std::fabs(ax) + std::fabs(ay)) { ax = rx; ay = ry; }
-		auto dz = [](float v) { return std::fabs(v) < 0.18f ? 0.f : v; };
-		if (dz(ax) != 0 || dz(ay) != 0) {
-			if (SDL_GetTicks() - gunPadUsed > 1000) { g.x = std::clamp(g.x, 0.f, 1.f); g.y = std::clamp(g.y, 0.f, 1.f); }
-			g.x = std::clamp(g.x + dz(ax) * std::fabs(ax) * 0.03f, 0.f, 1.f);
-			g.y = std::clamp(g.y + dz(ay) * std::fabs(ay) * 0.04f, 0.f, 1.f);
-			g.in = true;
-			gunPadUsed = SDL_GetTicks();
-		}
-		padTrig = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000 || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A);
-		padReload = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000 || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B);
-	}
+	if (aimWithPad(g, gunPad(0), padTrig, padReload))
+		gunPadUsed = SDL_GetTicks();
 	if (w > 0 && h > 0 && (mouseMoved || SDL_GetTicks() - gunPadUsed > 1000) && (SDL_GetWindowFlags(window) & SDL_WINDOW_MOUSE_FOCUS)) {
 		g.x = (mx - x0) / w;
 		g.y = (my - y0) / h;
@@ -382,6 +398,21 @@ static void updateGuns(bool active)
 	g.trigger = active && ((mb & SDL_BUTTON(SDL_BUTTON_LEFT)) || padTrig);
 	g.reload = active && ((mb & SDL_BUTTON(SDL_BUTTON_RIGHT)) || padReload);
 	g.start = active && (mb & SDL_BUTTON(SDL_BUTTON_MIDDLE));
+	// player 2: a gamepad
+	padBits2 = 0;
+	if (vnba::game::profile().lightGuns >= 2) {
+		Gun& g2 = guns[1];
+		SDL_GameController *c = gunPad(1);
+		bool t = false, r = false;
+		aimWithPad(g2, c, t, r);
+		if (!c) g2.in = false;
+		g2.trigger = active && t;
+		g2.reload = active && r;
+		if (active && c) {
+			if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_START)) padBits2 |= 1 << RETRO_DEVICE_ID_JOYPAD_START;
+			if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_BACK)) padBits2 |= 1 << RETRO_DEVICE_ID_JOYPAD_SELECT;
+		}
+	}
 	// no system cursor over the game: the crosshair shows where the gun points
 	SDL_ShowCursor(active && g.in ? SDL_DISABLE : SDL_ENABLE);
 }
@@ -389,9 +420,14 @@ static uint16_t keyBits;
 static bool menuOpen;
 static void openPad()
 {
-	if (pad) return;
-	for (int i = 0; i < SDL_NumJoysticks(); i++)
-		if (SDL_IsGameController(i) && (pad = SDL_GameControllerOpen(i)) != nullptr) break;
+	for (int i = 0; i < SDL_NumJoysticks(); i++) {
+		if (!SDL_IsGameController(i)) continue;
+		const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
+		auto isOpen = [&](SDL_GameController *c) { return c && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(c)) == id; };
+		if (isOpen(pad) || isOpen(pad2)) continue;
+		if (!pad) pad = SDL_GameControllerOpen(i);
+		else if (!pad2 && vnba::game::profile().lightGuns >= 2) pad2 = SDL_GameControllerOpen(i);	// player 2's gun
+	}
 }
 static uint16_t readPad()
 {
@@ -450,7 +486,7 @@ static bool padPressed(int code)
 // the game's inputs from the gamepad, with the player's assignment (the left stick always moves)
 static uint16_t readPadGame()
 {
-	if (!pad) return 0;
+	if (!pad || (vnba::game::profile().lightGuns >= 2 && gunPad(1) == pad)) return 0;	// the pad is player 2's gun
 	uint16_t b = 0;
 	for (int i = 0; i < kNumBinds; i++)
 		if (padPressed(bindPad[i])) b |= 1 << kBinds[i].joy;
@@ -618,6 +654,10 @@ static int16_t inputState(unsigned port, unsigned device, unsigned, unsigned id)
 		case RETRO_DEVICE_ID_LIGHTGUN_RELOAD: return !menuOpen && g.reload;
 		default: return 0;
 		}
+	}
+	if (port == 1 && device == RETRO_DEVICE_JOYPAD && !menuOpen && vnba::game::profile().lightGuns >= 2) {	// (no online play in light gun games)
+		if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)padBits2;
+		return (padBits2 >> id) & 1;
 	}
 	if (port != 0 || device != RETRO_DEVICE_JOYPAD || menuOpen) return 0;
 	if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)padBits;
@@ -846,6 +886,7 @@ public:
 		case VR_FULL: return (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
 		case VR_CHEAT: return cfg.getb(("cheat" + std::to_string(arg)).c_str(), false);
 		case VR_GAMEOPT: return vnba::game::option(arg) != 0;
+		case VR_GUN2: return gun2FirstPad();
 		case VR_SHOWL: return cfg.getb("show_launcher", true);
 		case VR_UPDATE_AUTO: return cfg.getb("update_check", true);
 		default: return false;
@@ -903,6 +944,7 @@ public:
 		case VR_LATENCY: cfg.set("latency", std::clamp(cfg.geti("latency", 2) + fwd, 0, 4)); break;
 		case VR_DSP: cfg.set("dsp", onOff(cfg.getb("dsp", true))); optionsChanged = true; break;
 		case VR_CHEAT: { std::string k = "cheat" + std::to_string(arg); cfg.set(k.c_str(), onOff(cfg.getb(k.c_str(), false))); break; }
+		case VR_GUN2: cfg.set("gun2_pad1", onOff(gun2FirstPad())); break;
 		case VR_GAMEOPT: {	// the game's own settings (its profile), read by its code every frame
 			const vnba::game::Option& o = GAME.options[arg];
 			const int n = o.choicesEs ? o.count : 2;
@@ -1064,6 +1106,8 @@ static int crosshairQuads(int dw, int dh, const float gr[4], float rects[][4], f
 	return n;
 }
 
+static bool gun2FirstPad() { return cfg.getb("gun2_pad1", false); }
+
 static float gamePictureAspect()
 {
 	return vnba::game::profile().widescreen && cfg.getb("widescreen", true) ? 16.f / 9.f : 4.f / 3.f;
@@ -1141,6 +1185,10 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 	}
 	if (cfg.getb("fullscreen", false)) setFullscreen(true);
 	vnba_menu_set_host(&host);
+	// tests: a virtual gamepad that plays by itself (sweeps the stick, fires, reloads, START now and then)
+	static int testPad = -1;
+	if (getenv("VNBA_TEST_VPAD"))
+		testPad = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 15, 0);
 	openPad();
 
 	// board emulation library
@@ -1278,7 +1326,9 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 			case SDL_QUIT: quitRequested = true; break;
 			case SDL_CONTROLLERDEVICEADDED: openPad(); break;
 			case SDL_CONTROLLERDEVICEREMOVED:
-				if (pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = nullptr; openPad(); }
+				if (pad2 && !SDL_GameControllerGetAttached(pad2)) { SDL_GameControllerClose(pad2); pad2 = nullptr; }
+				if (pad && !SDL_GameControllerGetAttached(pad)) { SDL_GameControllerClose(pad); pad = pad2; pad2 = nullptr; }
+				openPad();
 				break;
 			case SDL_KEYDOWN: case SDL_KEYUP: {
 				const SDL_Scancode sc = e.key.keysym.scancode;
@@ -1379,6 +1429,15 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 			}
 		}
 		padBits = inMenu ? 0 : (uint16_t)(keyBits | readPadGame());
+		if (testPad >= 0) {	// tests: drive the virtual gamepad
+			static SDL_Joystick *vj = SDL_JoystickOpen(testPad);
+			static int t = 0; t++;
+			SDL_JoystickSetVirtualAxis(vj, SDL_CONTROLLER_AXIS_LEFTX, (Sint16)(std::sin(t * 0.05) * 30000));
+			SDL_JoystickSetVirtualAxis(vj, SDL_CONTROLLER_AXIS_LEFTY, (Sint16)(std::cos(t * 0.031) * 30000));
+			SDL_JoystickSetVirtualButton(vj, SDL_CONTROLLER_BUTTON_A, t % 30 < 8);
+			SDL_JoystickSetVirtualButton(vj, SDL_CONTROLLER_BUTTON_B, t % 240 < 10);
+			SDL_JoystickSetVirtualButton(vj, SDL_CONTROLLER_BUTTON_START, t % 200 < 15);
+		}
 		updateGuns(!inMenu && running);
 		if (guns[0].start) padBits |= 1 << RETRO_DEVICE_ID_JOYPAD_START;	// middle mouse button
 		if (!inMenu) capturing = -1;

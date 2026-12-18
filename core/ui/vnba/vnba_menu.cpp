@@ -266,6 +266,7 @@ int rows(int p, Row *r)
 		}
 		break;
 	case P_CONTROLS:
+		if (vnba::game::profile().lightGuns >= 2) add(VR_GUN2, K_TOGGLE);
 		for (int i = 0; i < host->bindCount() && n < 15; i++) add(VR_BIND, K_BIND, i);
 		add(VR_BINDRESET, K_ACTION);
 		break;
@@ -339,6 +340,7 @@ std::string rowLabel(const Row& r)
 	case VR_NET_PORT: return T("Puerto (UDP)", "Port (UDP)");
 	case VR_NET_LEAVE: return T("Salir de la partida online", "Leave the online game");
 	case VR_BINDRESET: return T("Restablecer los controles", "Restore default controls");
+	case VR_GUN2: return T("Pistola 2 con el primer mando", "Gun 2 on the first gamepad");
 	case VR_NOCHEATS: return T("No hay trucos para este juego", "No cheats for this game");
 	case VR_REGION: return T("País / región", "Country / region");
 	case VR_LANG: return "Idioma / Language";
@@ -384,6 +386,8 @@ const char *rowHelp(const Row& r)
 	case VR_NET_DELAY: return T("Fotogramas de margen para la red (lo decide el anfitrión): 1-2 en LAN, 3-4 por internet.", "Frames of margin for the network (the host's counts): 1-2 on a LAN, 3-4 over the internet.");
 	case VR_NET_PORT: return T("El mismo en los dos equipos. El anfitrión lo abre en el router (UDP).", "The same on both computers. The host forwards it on the router (UDP).");
 	case VR_NET_LEAVE: return T("Termina la partida online; el juego sigue aquí sin el otro jugador.", "Ends the online game; the game goes on here without the other player.");
+	case VR_GUN2: return T("Jugador 1: ratón. Jugador 2: el mando (stick, A/R2 dispara, B/L2 recarga). Con dos mandos, el segundo es siempre el jugador 2.",
+			"Player 1: the mouse. Player 2: the gamepad (stick, A/R2 fire, B/L2 reload). With two gamepads the second one is always player 2.");
 	case VR_BINDRESET: return T("Vuelve a Z X C V, Intro, 5 y las flechas; en el mando A B X Y, Start y Back.", "Back to Z X C V, Enter, 5 and the arrows; on the gamepad A B X Y, Start and Back.");
 	case VR_REGION: return pause ? T("Textos y avisos del país. Cambiarlo reinicia la partida.", "The country's texts and notices. Changing it resets the game.")
 	                            : T("Textos y avisos del país que muestra el juego.", "The country's texts and notices shown by the game.");
