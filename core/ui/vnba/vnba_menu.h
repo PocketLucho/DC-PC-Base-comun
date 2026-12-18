@@ -20,6 +20,7 @@ enum VnbaRow {
 	VR_UPDATE, VR_UPDATE_AUTO, VR_REBUILD,	// system page: updates from GitHub, building the game code again
 	VR_BIND, VR_BINDRESET,	// controls page: one row per game input (arg), restore defaults
 	VR_NET_INFO, VR_NET_HOST, VR_NET_ADDR, VR_NET_JOIN, VR_NET_DELAY, VR_NET_PORT, VR_NET_LEAVE,	// online page
+	VR_GAMEOPT,	// options page: the game's own settings (arg = index in its profile); the host stores them
 };
 
 // Navigation keys

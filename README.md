@@ -37,9 +37,17 @@ Nothing derived from any game is part of the base.
 ```
 
 The profile (`core/vnba/game/vnba_game.h`) tells the base everything that differs between games:
-names, ROM sets (MAME names and CRCs), BIOS files and the zip they come in, the game's entry point
-and program area, the BIOS ranges the game still reads after its entry point, the I/O board inputs,
-built-in cheats, and the optional widescreen patches (`applyPatches`, `runHook`).
+names, menu title / colors / background, ROM sets (MAME names and CRCs), BIOS files and the zip they
+come in, the game's entry point and program area (games without a NAOMI ROM header give them here),
+the BIOS ranges the game still reads after its entry point, the I/O board inputs, light guns
+(reported as analog channels; the program aims them with the mouse or the right stick and draws a
+crosshair), built-in cheats, the game's own options (Settings > Options, read with
+`vnba::game::option(i)`), a per-frame hook (`frameTick`, on the emulation thread) and the optional
+widescreen patches (`applyPatches`, `runHook`).
+
+Games so far: Virtua NBA (`vnba/` in its repository) and The House of the Dead 2 (`hotd2/`, light
+guns, its own BIOS, no ROM header). Online play is offered only for games without light guns (the
+gun positions are not exchanged yet).
 
 ## Building
 

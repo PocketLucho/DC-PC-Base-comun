@@ -335,6 +335,51 @@ static size_t audioBatch(const int16_t *d, size_t frames) { audioBuf.insert(audi
 // ============================================================ input
 static SDL_GameController *pad;
 static uint16_t padBits;	// libretro joypad bitmask (keyboard | gamepad)
+
+// ---- light guns (games whose profile has lightGuns): player 1 aims with the mouse (left button
+// fires, right button reloads) or the gamepad's right stick (R2 / A fire, L2 / B reload)
+struct Gun { float x = 0.5f, y = 0.5f; bool in = false, trigger = false, reload = false; };
+static Gun guns[2];
+static Uint32 gunPadUsed;	// last time the gamepad aimed (the mouse takes over when it moves)
+static float gamePictureAspect();
+// the game picture's rectangle in window coordinates (points)
+static void gamePictureRect(float& x0, float& y0, float& w, float& h);
+static void updateGuns(bool active)
+{
+	if (vnba::game::profile().lightGuns <= 0) return;
+	Gun& g = guns[0];
+	float x0, y0, w, h;
+	gamePictureRect(x0, y0, w, h);
+	int mx, my;
+	const Uint32 mb = SDL_GetMouseState(&mx, &my);
+	static int lastMx = -1, lastMy = -1;
+	const bool mouseMoved = mx != lastMx || my != lastMy;
+	lastMx = mx; lastMy = my;
+	bool padTrig = false, padReload = false;
+	if (pad) {
+		const float ax = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX) / 32767.f;
+		const float ay = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY) / 32767.f;
+		auto dz = [](float v) { return std::fabs(v) < 0.18f ? 0.f : v; };
+		if (dz(ax) != 0 || dz(ay) != 0) {
+			if (SDL_GetTicks() - gunPadUsed > 1000) { g.x = std::clamp(g.x, 0.f, 1.f); g.y = std::clamp(g.y, 0.f, 1.f); }
+			g.x = std::clamp(g.x + dz(ax) * std::fabs(ax) * 0.03f, 0.f, 1.f);
+			g.y = std::clamp(g.y + dz(ay) * std::fabs(ay) * 0.04f, 0.f, 1.f);
+			g.in = true;
+			gunPadUsed = SDL_GetTicks();
+		}
+		padTrig = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000 || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A);
+		padReload = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000 || SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_B);
+	}
+	if (w > 0 && h > 0 && (mouseMoved || SDL_GetTicks() - gunPadUsed > 1000) && (SDL_GetWindowFlags(window) & SDL_WINDOW_MOUSE_FOCUS)) {
+		g.x = (mx - x0) / w;
+		g.y = (my - y0) / h;
+		g.in = g.x >= 0 && g.x < 1 && g.y >= 0 && g.y < 1;
+	}
+	g.trigger = active && ((mb & SDL_BUTTON(SDL_BUTTON_LEFT)) || padTrig);
+	g.reload = active && ((mb & SDL_BUTTON(SDL_BUTTON_RIGHT)) || padReload);
+	// no system cursor over the game: the crosshair shows where the gun points
+	SDL_ShowCursor(active && g.in ? SDL_DISABLE : SDL_ENABLE);
+}
 static uint16_t keyBits;
 static bool menuOpen;
 static void openPad()
@@ -555,6 +600,17 @@ static int16_t inputState(unsigned port, unsigned device, unsigned, unsigned id)
 		return id == RETRO_DEVICE_ID_JOYPAD_MASK ? (int16_t)b : (b >> id) & 1;
 	}
 #endif
+	if (device == RETRO_DEVICE_LIGHTGUN && port < 2 && (int)port < vnba::game::profile().lightGuns) {
+		const Gun& g = guns[port];
+		switch (id) {
+		case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X: return (int16_t)std::clamp((g.x * 2 - 1) * 0x7fff, -32767.f, 32767.f);
+		case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y: return (int16_t)std::clamp((g.y * 2 - 1) * 0x7fff, -32767.f, 32767.f);
+		case RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN: return !g.in;
+		case RETRO_DEVICE_ID_LIGHTGUN_TRIGGER: return !menuOpen && g.trigger;
+		case RETRO_DEVICE_ID_LIGHTGUN_RELOAD: return !menuOpen && g.reload;
+		default: return 0;
+		}
+	}
 	if (port != 0 || device != RETRO_DEVICE_JOYPAD || menuOpen) return 0;
 	if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)padBits;
 	return (padBits >> id) & 1;
@@ -626,7 +682,11 @@ static void applyCheats()
 		const vnba::game::Cheat& c = GAME.cheats[i];
 		if (c.addr + c.size > sz) continue;
 		uint32_t cur = 0; memcpy(&cur, ram + c.addr, c.size);
-		if (cur != 0 || !c.whileNonZero) memcpy(ram + c.addr, &c.value, c.size);
+		if (cur == 0 && c.whileNonZero) continue;
+		for (int k = 0; k < std::max(1, c.repeat); k++) {
+			const uint32_t a = c.addr + k * c.stride;
+			if (a + c.size <= sz) memcpy(ram + a, &c.value, c.size);
+		}
 	}
 }
 
@@ -641,7 +701,7 @@ static void setFullscreen(bool on)
 static void messageBox(const char *text)
 {
 	fprintf(stderr, "%s\n", text);
-	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, VNBA_TITLE, text, window);
+	if (!getenv("VNBA_SHOT")) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, VNBA_TITLE, text, window);
 }
 
 // ============================================================ updates, building the game code
@@ -715,7 +775,7 @@ public:
 			break; }
 		case VR_RES: {
 			float k = kScales[std::clamp(cfg.geti("res", 2), 0, 7)];
-			snprintf(v, sizeof(v), "%gx  ·  %dx%d", k, (int)((cfg.getb("widescreen", true) ? 854 : 640) * k), (int)(480 * k));
+			snprintf(v, sizeof(v), "%gx  ·  %dx%d", k, (int)((vnba::game::profile().widescreen && cfg.getb("widescreen", true) ? 854 : 640) * k), (int)(480 * k));
 			break; }
 		case VR_API: snprintf(v, sizeof(v), "%s", cfg.gets("gfx", "opengl") == "vulkan" ? "Vulkan" : "OpenGL"); break;
 		case VR_LATENCY: snprintf(v, sizeof(v), "%d ms", kLatency[std::clamp(cfg.geti("latency", 2), 0, 4)]); break;
@@ -741,7 +801,7 @@ public:
 		return v;
 	}
 #ifdef VNBA_NETPLAY
-	bool netAvailable() override { return true; }
+	bool netAvailable() override { return vnba::game::profile().lightGuns == 0; }	// (gun positions are not sent yet)
 	bool netActive() override { return netplay::active(); }
 	std::string netStatus() override
 	{
@@ -777,6 +837,7 @@ public:
 		case VR_VSYNC: return cfg.getb("vsync", true);
 		case VR_FULL: return (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
 		case VR_CHEAT: return cfg.getb(("cheat" + std::to_string(arg)).c_str(), false);
+		case VR_GAMEOPT: return vnba::game::option(arg) != 0;
 		case VR_SHOWL: return cfg.getb("show_launcher", true);
 		case VR_UPDATE_AUTO: return cfg.getb("update_check", true);
 		default: return false;
@@ -834,6 +895,14 @@ public:
 		case VR_LATENCY: cfg.set("latency", std::clamp(cfg.geti("latency", 2) + fwd, 0, 4)); break;
 		case VR_DSP: cfg.set("dsp", onOff(cfg.getb("dsp", true))); optionsChanged = true; break;
 		case VR_CHEAT: { std::string k = "cheat" + std::to_string(arg); cfg.set(k.c_str(), onOff(cfg.getb(k.c_str(), false))); break; }
+		case VR_GAMEOPT: {	// the game's own settings (its profile), read by its code every frame
+			const vnba::game::Option& o = GAME.options[arg];
+			const int n = o.choicesEs ? o.count : 2;
+			const int v = ((vnba::game::option(arg) + (d == 0 ? 1 : d)) % n + n) % n;
+			vnba::game::setOption(arg, v);
+			cfg.set((std::string("game_") + o.key).c_str(), v);
+			break;
+		}
 		case VR_REGION:
 			cfg.set("region", (cfg.geti("region", 1) + fwd + 4) % 4);
 			msg = T("Se aplica la próxima vez que abras el programa", "Applies the next time the program starts");
@@ -955,7 +1024,50 @@ static void message(const std::string& es, const std::string& en)
 {
 	std::string m = es + "\n\n" + en;
 	fprintf(stderr, "%s\n", m.c_str());
-	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, VNBA_TITLE, m.c_str(), window);
+	if (!getenv("VNBA_SHOT")) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, VNBA_TITLE, m.c_str(), window);
+}
+
+// the light guns' crosshairs as rectangles (OpenGL NDC) for a drawable of dw x dh pixels:
+// a dark outline, then the player's color (red, blue), with a gap in the middle
+static int crosshairQuads(int dw, int dh, const float gr[4], float rects[][4], float cols[][4], int max)
+{
+	int n = 0;
+	static const float colors[2][3] = { { 1.f, 0.15f, 0.1f }, { 0.2f, 0.55f, 1.f } };
+	const float px = 2.f / dw, py = 2.f / dh;	// one pixel in NDC
+	const float arm = std::max(6.f, dh / 45.f), gap = std::max(2.f, dh / 220.f), th = std::max(2.f, dh / 360.f);
+	for (int p = 0; p < 2 && p < vnba::game::profile().lightGuns; p++) {
+		const Gun& g = guns[p];
+		if (!g.in) continue;
+		const float cx = gr[0] + (gr[2] - gr[0]) * g.x, cy = gr[3] - (gr[3] - gr[1]) * g.y;
+		for (int pass = 0; pass < 2; pass++) {
+			const float o = pass == 0 ? 1.f : 0.f;	// the outline is one pixel larger
+			const float bars[4][4] = {
+				{ -(arm + o), -(th / 2 + o), -(gap - o), th / 2 + o }, { gap - o, -(th / 2 + o), arm + o, th / 2 + o },
+				{ -(th / 2 + o), -(arm + o), th / 2 + o, -(gap - o) }, { -(th / 2 + o), gap - o, th / 2 + o, arm + o } };
+			for (const auto& b : bars) {
+				if (n >= max) return n;
+				rects[n][0] = cx + b[0] * px; rects[n][1] = cy + b[1] * py; rects[n][2] = cx + b[2] * px; rects[n][3] = cy + b[3] * py;
+				if (pass == 0) { cols[n][0] = cols[n][1] = cols[n][2] = 0.f; cols[n][3] = 0.6f; }
+				else { cols[n][0] = colors[p][0]; cols[n][1] = colors[p][1]; cols[n][2] = colors[p][2]; cols[n][3] = 1.f; }
+				n++;
+			}
+		}
+	}
+	return n;
+}
+
+static float gamePictureAspect()
+{
+	return vnba::game::profile().widescreen && cfg.getb("widescreen", true) ? 16.f / 9.f : 4.f / 3.f;
+}
+static void gamePictureRect(float& x0, float& y0, float& w, float& h)
+{
+	int ww = 0, wh = 0;
+	SDL_GetWindowSize(window, &ww, &wh);
+	const float aspect = gamePictureAspect();
+	w = (float)ww; h = (float)wh;
+	if (wh > 0 && (float)ww / wh > aspect) w = wh * aspect; else if (wh > 0) h = ww / aspect;
+	x0 = (ww - w) / 2; y0 = (wh - h) / 2;
 }
 
 int main(int argc, char **argv)
@@ -965,6 +1077,8 @@ int main(int argc, char **argv)
 	exeDir = findExeDir(argv[0]);
 	cfg.load(path("vnba.ini"));
 	loadBinds();
+	for (int i = 0; i < GAME.optionCount; i++)	// the game's own settings
+		vnba::game::setOption(i, cfg.geti((std::string("game_") + GAME.options[i].key).c_str(), GAME.options[i].defaultValue));
 	dataDir = path("data");
 	saveDir = path("data/saves");
 	mkdir_p(dataDir.c_str()); mkdir_p(saveDir.c_str());
@@ -1257,6 +1371,7 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 			}
 		}
 		padBits = inMenu ? 0 : (uint16_t)(keyBits | readPadGame());
+		updateGuns(!inMenu && running);
 		if (!inMenu) capturing = -1;
 
 		// notices for the menu: a new version found by the check at start, older game code
@@ -1359,13 +1474,16 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 		};
 
 		// present
-		const float aspect = cfg.getb("widescreen", true) ? 16.f / 9.f : 4.f / 3.f;
+		const float aspect = gamePictureAspect();
 		auto gameRect = [&](int dw, int dh, float r[4]) {
 			float w = 2.f, h = 2.f;
 			if ((float)dw / dh > aspect) w = 2.f * aspect * dh / dw; else h = 2.f * dw / aspect / dh;
 			r[0] = -w / 2; r[1] = -h / 2; r[2] = w / 2; r[3] = h / 2;
 		};
 		const float pulse = 0.5f + 0.5f * std::sin(SDL_GetTicks() / 1000.f * 4);
+		// the selected item's pulse: the game's accent color (its profile), else orange
+		const uint32_t acc = GAME.menuColors[1];
+		const float pulseCol[3] = { acc ? (acc >> 16 & 255) / 255.f : 1.f, acc ? (acc >> 8 & 255) / 255.f : 0.63f, acc ? (acc & 255) / 255.f : 0.24f };
 		if (useVk) {
 			int dw, dh;
 			SDL_Vulkan_GetDrawableSize(window, &dw, &dh);
@@ -1382,6 +1500,7 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 				f.pulseRect[0] = box[0] / cw * 2 - 1; f.pulseRect[1] = 1 - (box[1] + box[3]) / ch * 2;
 				f.pulseRect[2] = (box[0] + box[2]) / cw * 2 - 1; f.pulseRect[3] = 1 - box[1] / ch * 2;
 				f.pulseAlpha = 0.11f * pulse;
+				memcpy(f.pulseCol, pulseCol, sizeof(pulseCol));
 			}
 			if (showFps && dw > 0 && dh > 0) {
 				const uint32_t *px;
@@ -1389,6 +1508,7 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 				osdRect(dw, dh, f.osdW, f.osdH, f.osdRect);
 				f.osd = true;
 			}
+			if (running && !inMenu && dw > 0 && dh > 0) f.quads = crosshairQuads(dw, dh, f.gameRect, f.quadRect, f.quadCol, 24);
 			f.screenshot = shotAt(++frame);
 			vkp::present(f);
 		}
@@ -1440,7 +1560,7 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 				int cw, ch; vnba_menu_pixels(&cw, &ch);
 				float box[4]; vnba_menu_selection(box);
 				glUseProgram(progColor);
-				glUniform4f(glGetUniformLocation(progColor, "col"), 1.f, 0.63f, 0.24f, 0.11f * pulse);
+				glUniform4f(glGetUniformLocation(progColor, "col"), pulseCol[0], pulseCol[1], pulseCol[2], 0.11f * pulse);
 				quad(progColor, box[0] / cw * 2 - 1, 1 - (box[1] + box[3]) / ch * 2, (box[0] + box[2]) / cw * 2 - 1, 1 - box[1] / ch * 2, 0, 0, 1, 1);
 				glDisable(GL_BLEND);
 			}
@@ -1472,6 +1592,21 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 				glUniform2f(glGetUniformLocation(progCopy, "uvMax"), 1.f, 1.f);
 				quad(progCopy, r[0], r[1], r[2], r[3], 0, 1, 1, 0);	// rows top to bottom
 				glDisable(GL_BLEND);
+			}
+			if (running && !inMenu) {	// light gun crosshairs
+				float gr[4]; gameRect(dw, dh, gr);
+				float qr[24][4], qc[24][4];
+				const int nq = crosshairQuads(dw, dh, gr, qr, qc, 24);
+				if (nq > 0) {
+					glEnable(GL_BLEND);
+					glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+					glUseProgram(progColor);
+					for (int i = 0; i < nq; i++) {
+						glUniform4f(glGetUniformLocation(progColor, "col"), qc[i][0], qc[i][1], qc[i][2], qc[i][3]);
+						quad(progColor, qr[i][0], qr[i][1], qr[i][2], qr[i][3], 0, 0, 1, 1);
+					}
+					glDisable(GL_BLEND);
+				}
 			}
 			const std::string shot = shotAt(++frame);
 			if (!shot.empty()) {	// test: screenshot of the window

@@ -77,6 +77,7 @@ double fpsCurrent;
 
 // controls: the NAOMI key bits per player (0 = pressed) and analog values
 u32 kcode[4] = { ~0u, ~0u, ~0u, ~0u };
+int gunX[4] = { -1, -1, -1, -1 }, gunY[4] = { -1, -1, -1, -1 };	// light gun, 640 x 480 (-1: off the screen)
 u16 lt[4], rt[4];
 s16 joyx[4], joyy[4], joyrx[4], joyry[4];
 int stickDeadzone;
@@ -313,6 +314,21 @@ void readPort(u32 port)
 			continue;	// the test switch only on request
 		setKey(port, kNaomiKeys[id], buttons & (1 << id));
 	}
+	// light gun (the game's profile): screen position -0x7fff..0x7fff over the game's picture
+	if ((int)port < vnba::game::profile().lightGuns)
+	{
+		const int gx = input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X);
+		const int gy = input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y);
+		if (input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_IS_OFFSCREEN))
+			gunX[port] = gunY[port] = -1;
+		else {
+			gunX[port] = (gx + 0x7fff) * 640 / 0xfffe;
+			gunY[port] = (gy + 0x7fff) * 480 / 0xfffe;
+		}
+		if (input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_TRIGGER))
+			setKey(port, NAOMI_BTN0_KEY, true);
+		setKey(port, NAOMI_RELOAD_KEY, input_cb(port, RETRO_DEVICE_LIGHTGUN, 0, RETRO_DEVICE_ID_LIGHTGUN_RELOAD) != 0);
+	}
 	readStick(port, RETRO_DEVICE_INDEX_ANALOG_LEFT, joyx[port], joyy[port]);
 	readStick(port, RETRO_DEVICE_INDEX_ANALOG_RIGHT, joyrx[port], joyry[port]);
 	lt[port] = readTrigger(port, buttons, RETRO_DEVICE_ID_JOYPAD_L2) * 2;
@@ -375,8 +391,8 @@ void pollInput(MapleInputState state[4])
 		s.fullAxes[PJAI_Y2] = joyry[p];
 		s.fullAxes[PJAI_X3] = 0;
 		s.fullAxes[PJAI_Y3] = 0;
-		s.absPos.x = 0;
-		s.absPos.y = 0;
+		s.absPos.x = p < vnba::game::profile().lightGuns ? gunX[p] : 0;
+		s.absPos.y = p < vnba::game::profile().lightGuns ? gunY[p] : 0;
 	}
 }
 

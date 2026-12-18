@@ -21,12 +21,25 @@ struct BiosFile { int region; const char *name; uint32_t crc; };
 // BIOS ROM ranges the game still reads after its entry point (kept in the boot snapshot)
 struct BiosWindow { uint32_t start, size; };
 // a built-in cheat: 'value' written at 'addr' (offset in main RAM) every frame; with
-// whileNonZero only while the current value is not 0 (a running clock, for example)
-struct Cheat { const char *es, *en; uint32_t addr; uint32_t value; int size; bool whileNonZero; };
+// whileNonZero only while the value at 'addr' is not 0 (a running clock, a player in the game...);
+// repeat > 1: also at addr + stride, addr + 2 * stride...
+struct Cheat { const char *es, *en; uint32_t addr; uint32_t value; int size; bool whileNonZero; int repeat; uint32_t stride; };
 // the game's inputs on the JVS I/O board: a NAOMI key bit and its name ("" = no name)
 struct Button { uint32_t naomiKey; const char *name; };
 
 enum class Widescreen { Off, Cull, Stretch };
+
+// a game setting of its own, shown in Settings > Game (stored in vnba.ini as game_<key>);
+// the game's code reads it with option(index)
+struct Option {
+	const char *key;
+	const char *es, *en;		// label
+	const char *const *choicesEs;	// 'count' choices (nullptr: an on / off switch, count 2)
+	const char *const *choicesEn;
+	int count;
+	int defaultValue;
+	const char *helpEs, *helpEn;
+};
 
 struct Profile
 {
@@ -36,6 +49,8 @@ struct Profile
 	const char *libraryName;	// libretro / Vulkan application name ("Virtua NBA Recomp")
 	const char *menuTitle[2];	// launcher title: big first line, second line
 	int menuEmblem;				// drawn after the second line: 0 none, 1 basketball
+	uint32_t menuColors[2];		// title / accent colors 0xRRGGBB (0: the default gold / orange)
+	int menuBackdrop;			// launcher background: 0 arena (court and spotlights), 1 night mist
 	const char *exeName;		// the program, without extension ("VirtuaNBA-Recompiled")
 
 	// ---- cartridge ----
@@ -55,6 +70,9 @@ struct Profile
 	int biosWindowCount;
 	const Button *buttons;		// the inputs the I/O board reports
 	int buttonCount;
+	int lightGuns;				// players with a light gun (0-2): the I/O board reports their
+								// screen position as analog channels (x, y per player), out of
+								// the screen = button 2; the program aims them with the mouse
 
 	// ---- releases (Settings > System > Updates) ----
 	const char *githubRepo;		// "owner/name"
@@ -71,9 +89,17 @@ struct Profile
 	// the selected widescreen mode. May set aot_hook_pc / aot_hook_pc2 to have runHook called.
 	void (*applyPatches)(Widescreen mode);
 	void (*runHook)(uint32_t pc, Sh4Context *ctx);
+	// once per emulated frame, before it runs (settings the game keeps in RAM, for example)
+	void (*frameTick)();
+	const Option *options;		// Settings > Game
+	int optionCount;
 };
 
 const Profile& profile();
+
+// the current value of the game's option 'index' (set by the program from its settings)
+int option(int index);
+void setOption(int index, int value);
 
 // the standard NAOMI BIOS revisions (naomi.zip), for games that boot with it
 extern const BiosFile kNaomiBios[];

@@ -588,7 +588,7 @@ void present(const Frame& f)
 			VkDescriptorSet set = imageSet(s, menuC.view);
 			fn.vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
 			quad(c, full, 0, 1, 1, 0, nullptr);	// canvas rows go top to bottom
-			const float col[4] = { 1.f, 0.63f, 0.24f, f.pulseAlpha };
+			const float col[4] = { f.pulseCol[0], f.pulseCol[1], f.pulseCol[2], f.pulseAlpha };
 			fn.vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pColor);
 			quad(c, f.pulseRect, 0, 0, 1, 1, col);
 		}
@@ -598,6 +598,11 @@ void present(const Frame& f)
 		VkDescriptorSet set = imageSet(s, osdC.view);
 		fn.vkCmdBindDescriptorSets(c, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
 		quad(c, f.osdRect, 0, 1, 1, 0, nullptr);	// rows top to bottom
+	}
+	if (f.quads > 0) {
+		fn.vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, pColor);
+		for (int i = 0; i < f.quads && i < 24; i++)
+			quad(c, f.quadRect[i], 0, 0, 1, 1, f.quadCol[i]);
 	}
 	fn.vkCmdEndRendering(c);
 

@@ -19,6 +19,7 @@
 #include "hw/sh4/sh4_sched.h"
 #include "hw/maple/maple_if.h"
 #include "stdclass.h"
+#include "vnba/game/vnba_game.h"
 #include "serialize.h"
 #include <algorithm>
 #include <array>
@@ -80,6 +81,9 @@ void frameStart()
 	else
 		SPG_STATUS.fieldnum = 0;
 	rend_vblank();
+	// the game's per-frame work (its profile), on the emulation thread: deterministic
+	if (vnba::game::profile().frameTick)
+		vnba::game::profile().frameTick();
 
 	const u64 now = getTimeMs();
 	timeIndex = (timeIndex + 1) % cpuCycles.size();

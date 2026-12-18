@@ -28,7 +28,8 @@ namespace {
 VnbaMenuHost *host;
 // ---------------------------------------------------------------- colours
 struct Col { float r, g, b; };
-const Col kGold = { 255, 206, 84 }, kOrange = { 255, 122, 26 }, kHolo = { 120, 196, 255 },
+Col kGold = { 255, 206, 84 }, kOrange = { 255, 122, 26 };	// the game's colors (its profile)
+const Col kHolo = { 120, 196, 255 },
 	kText = { 228, 234, 245 }, kDim = { 130, 146, 174 }, kPanelTop = { 14, 22, 42 }, kPanelBot = { 3, 6, 15 },
 	kFrame = { 16, 30, 56 }, kBlack = { 0, 0, 0 }, kWood = { 168, 104, 52 }, kWoodDark = { 92, 52, 24 };
 Col mix(Col a, Col b, float t) { return Col{ a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t }; }
@@ -227,12 +228,12 @@ std::string toastMsg; double toastUntil;
 float selBox[4];	// selected item in canvas coordinates: pulsed by the host every frame
 std::string lastSig;
 
-enum { P_GAME, P_NET, P_VIDEO, P_AUDIO, P_CONTROLS, P_CHEATS, P_SYSTEM, P_N };
+enum { P_GAME, P_NET, P_OPTIONS, P_VIDEO, P_AUDIO, P_CONTROLS, P_CHEATS, P_SYSTEM, P_N };
 enum { K_ACTION, K_CHOICE, K_TOGGLE, K_SLIDER, K_INFO, K_BIND, K_TEXT };
 struct Row { int id, kind, arg; };
 
 int firstPage() { return screen == VnbaMenuScreen::Pause ? P_GAME : P_NET; }
-bool pageShown(int p) { return p >= firstPage() && (p != P_CHEATS || screen == VnbaMenuScreen::Pause) && (p != P_CONTROLS || host->bindCount() > 0)
+bool pageShown(int p) { return p >= firstPage() && (p != P_OPTIONS || vnba::game::profile().optionCount > 0) && (p != P_CHEATS || screen == VnbaMenuScreen::Pause) && (p != P_CONTROLS || host->bindCount() > 0)
 		&& (p != P_NET || (host->netAvailable() && (screen == VnbaMenuScreen::Launcher || host->netActive()))); }	// no game loaded in the launcher
 int stepPage(int p, int d) { do p = (p + d + P_N) % P_N; while (!pageShown(p)); return p; }
 
@@ -247,6 +248,10 @@ int rows(int p, Row *r)
 	case P_VIDEO:
 		add(VR_RES, K_CHOICE); if (vnba::game::profile().widescreen) add(VR_WIDE, K_TOGGLE); add(VR_FXAA, K_TOGGLE); add(VR_TEXFILTER, K_TOGGLE); add(VR_SORT, K_TOGGLE); add(VR_API, K_CHOICE);
 		add(VR_VSYNC, K_TOGGLE); add(VR_FULL, K_TOGGLE); add(VR_FPS, K_TOGGLE); break;
+	case P_OPTIONS:
+		for (int i = 0; i < vnba::game::profile().optionCount && n < 9; i++)
+			add(VR_GAMEOPT, vnba::game::profile().options[i].choicesEs ? K_CHOICE : K_TOGGLE, i);
+		break;
 	case P_AUDIO:
 		add(VR_VOL, K_SLIDER); add(VR_LATENCY, K_CHOICE); add(VR_DSP, K_TOGGLE); break;
 	case P_NET:
@@ -282,11 +287,22 @@ const char *pageName(int p)
 	case P_GAME: return T("PARTIDA", "GAME");
 	case P_VIDEO: return T("VÍDEO", "VIDEO");
 	case P_AUDIO: return "AUDIO";
+	case P_OPTIONS: return T("OPCIONES", "OPTIONS");
 	case P_NET: return T("EN RED", "ONLINE");
 	case P_CONTROLS: return T("CONTROLES", "CONTROLS");
 	case P_CHEATS: return T("TRUCOS", "CHEATS");
 	default: return T("SISTEMA", "SYSTEM");
 	}
+}
+// a choice row's value: the game's options are shown here, the rest by the host
+std::string rowValue(const Row& r)
+{
+	if (r.id == VR_GAMEOPT) {
+		const vnba::game::Option& o = vnba::game::profile().options[r.arg];
+		const int v = std::clamp(vnba::game::option(r.arg), 0, o.count - 1);
+		return T(o.choicesEs[v], o.choicesEn[v]);
+	}
+	return host->value((VnbaRow)r.id);
 }
 std::string rowLabel(const Row& r)
 {
@@ -310,6 +326,7 @@ std::string rowLabel(const Row& r)
 	case VR_LATENCY: return T("Latencia del audio", "Audio latency");
 	case VR_DSP: return T("Efectos de sonido (DSP)", "Sound effects (DSP)");
 	case VR_CHEAT: return host->cheatName(r.arg);
+	case VR_GAMEOPT: return T(vnba::game::profile().options[r.arg].es, vnba::game::profile().options[r.arg].en);
 	case VR_BIND: return host->bindName(r.arg);
 	case VR_NET_INFO: return host->netStatus();
 	case VR_UPDATE: return T("Actualizaciones", "Updates");
@@ -355,6 +372,7 @@ const char *rowHelp(const Row& r)
 	case VR_LATENCY: return T("Más bajo = sonido más inmediato; súbelo si se oyen cortes.", "Lower = more immediate sound; raise it if the sound crackles.");
 	case VR_CHEAT: return T("Se aplica al momento. Los trucos se desactivan al jugar online.", "Applies immediately. Cheats are disabled when playing online.");
 	case VR_NOCHEATS: return "";
+	case VR_GAMEOPT: { const vnba::game::Option& o = vnba::game::profile().options[r.arg]; return o.helpEs ? T(o.helpEs, o.helpEn) : ""; }
 	case VR_BIND: return T("Intro o A y pulsa la tecla o el botón nuevo (Esc cancela). La cruceta y el stick siguen moviendo.", "Enter or A, then press the new key or button (Esc cancels). The d-pad and stick still move.");
 	case VR_NET_INFO: return "";
 	case VR_UPDATE: return T("Busca una versión nueva en GitHub; si la hay, la descarga y la instala al reiniciar (tu configuración y el juego se conservan).", "Looks for a new version on GitHub; if there is one, downloads it and installs it on restart (your settings and the game stay).");
@@ -447,8 +465,43 @@ void ball(float cx, float cy, float r, float a)	// a basketball: orange disc wit
 	}
 	ring(cx, cy, r, th, seam, a * 0.6f);
 }
+void backdropMist(double t)	// launcher (games with menuBackdrop 1): night sky, moon, drifting mist, red glow below
+{
+	for (int y = 0; y < CH; y++) {
+		float k = (float)y / CH; Col c = mix(Col{ 10, 12, 24 }, Col{ 2, 2, 6 }, k);
+		u32 px = (u32)c.r | (u32)c.g << 8 | (u32)c.b << 16 | 0xff000000u;
+		for (int x = 0; x < CW; x++) C[y * CW + x] = px;
+	}
+	// moon glow, top right
+	const float mx = CW * 0.80f, my = CH * 0.16f, mr = CH * 0.09f;
+	for (int y = (int)std::max(0.f, my - mr * 5); y < (int)std::min((float)CH, my + mr * 5); y++)
+		for (int x = (int)std::max(0.f, mx - mr * 5); x < (int)std::min((float)CW, mx + mr * 5); x++) {
+			const float d = std::hypot(x - mx, y - my) / mr;
+			blend(x, y, Col{ 150, 160, 200 }, std::min(0.10f, 0.10f / (d * d)));
+			if (d < 1) blend(x, y, Col{ 232, 228, 212 }, 0.6f * std::min(1.f, (1 - d) * 8));
+		}
+	// mist: soft bands drifting sideways
+	for (int b = 0; b < 5; b++) {
+		const float cy = CH * (0.45f + 0.11f * b), amp = CH * 0.05f;
+		for (int x = 0; x < CW; x += 2) {
+			const float off = std::sin(x * 0.004f + (float)t * (0.15f + 0.05f * b) + b * 1.7f) * amp;
+			for (int y = (int)(cy + off - amp); y < (int)(cy + off + amp); y++) {
+				const float e = 1 - std::fabs(y - (cy + off)) / amp;
+				blend(x, y, Col{ 120, 128, 150 }, 0.05f * e);
+				blend(x + 1, y, Col{ 120, 128, 150 }, 0.05f * e);
+			}
+		}
+	}
+	// red glow rising from the bottom
+	for (int y = (int)(CH * 0.7f); y < CH; y++) {
+		const float u = (y - CH * 0.7f) / (CH * 0.3f);
+		for (int x = 0; x < CW; x++) blend(x, y, kOrange, 0.22f * u * u);
+	}
+}
+
 void backdrop(double t)	// launcher: dark arena, spotlights, hardwood floor in perspective
 {
+	if (vnba::game::profile().menuBackdrop == 1) { backdropMist(t); return; }
 	for (int y = 0; y < CH; y++) {
 		float k = (float)y / CH; Col c = mix(Col{ 8, 14, 32 }, Col{ 2, 4, 10 }, k);
 		u32 px = (u32)c.r | (u32)c.g << 8 | (u32)c.b << 16 | 0xff000000u;
@@ -649,7 +702,7 @@ void drawPages(double t)
 		else
 		text(F_BOLD, fsz, rx0 + 22 * S, vy - fsz * 0.56f, fit(F_BOLD, fsz, label, (rx1 - rx0) * 0.55f).c_str(), lc, 1, 0, 0);
 		if (r[i].kind == K_CHOICE) {
-			std::string v = host->value((VnbaRow)r[i].id);
+			std::string v = rowValue(r[i]);
 			float w = text(F_BOLD, (int)(fsz * 0.95f), rx1 - 52 * S, vy - fsz * 0.54f, v.c_str(), s ? kGold : kText, 1, 2, 0);
 			tri(rx1 - 24 * S, vy, 10 * S, 1, s ? kOrange : kDim, 1);
 			tri(rx1 - 76 * S - w, vy, 10 * S, -1, s ? kOrange : kDim, 1);
@@ -684,7 +737,7 @@ std::string signature(int w, int h)
 			if (r[i].kind == K_BIND) sig += host->bindValue(r[i].arg);
 			if (r[i].kind == K_TEXT) sig += host->value((VnbaRow)r[i].id);
 			if (r[i].id == VR_NET_INFO) sig += host->netStatus();
-			if (r[i].kind == K_CHOICE) sig += host->value((VnbaRow)r[i].id);
+			if (r[i].kind == K_CHOICE) sig += rowValue(r[i]);
 			if (r[i].kind == K_TOGGLE) sig += host->toggled((VnbaRow)r[i].id, r[i].arg) ? "1" : "0";
 			if (r[i].kind == K_SLIDER) sig += std::to_string(host->slider((VnbaRow)r[i].id));
 		}
@@ -731,6 +784,11 @@ void vnba_menu_key(VnbaMenuScreen scr, VnbaKey k)
 bool vnba_menu_render(VnbaMenuScreen scr, int width, int height)
 {
 	fonts_init();
+	{
+		const uint32_t *c = vnba::game::profile().menuColors;
+		if (c[0]) kGold = Col{ (float)(c[0] >> 16 & 255), (float)(c[0] >> 8 & 255), (float)(c[0] & 255) };
+		if (c[1]) kOrange = Col{ (float)(c[1] >> 16 & 255), (float)(c[1] >> 8 & 255), (float)(c[1] & 255) };
+	}
 	enter(scr);
 	if (width < 16 || height < 16) return false;
 	CH = std::min(height, 1080); CW = (int)((double)width * CH / height);

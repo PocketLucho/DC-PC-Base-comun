@@ -120,7 +120,7 @@ public:
 	void serialize(Serializer& ser) const
 	{
 		ser << nodeId;
-		ser << false;	// light gun as analog
+		ser << (gunPlayers > 0);	// light gun as analog (Flycast's layout)
 		ser << coinCount;
 	}
 	void deserialize(Deserializer& deser)
@@ -139,6 +139,14 @@ private:
 	static constexpr const char *kId = "SEGA ENTERPRISES,LTD.;I/O BD JVS;837-13551 ;Ver1.00;98/10";
 
 	void readSwitches(const u32 *buttons, u32 *v) const;
+	// light guns (the game's profile): their position off the screen, or reloading
+	const int gunPlayers = vnba::game::profile().lightGuns;
+	static bool gunOff(u32 player, u32 buttons)
+	{
+		const MapleInputState& st = mapleInputState[player];
+		return st.absPos.x < 0 || st.absPos.x > 639 || st.absPos.y < 0 || st.absPos.y > 479
+				|| (buttons & NAOMI_RELOAD_KEY) != 0;
+	}
 	static u16 analogAxis(u32 player, u32 axis, bool inverted)
 	{
 		u16 v = axis < 4 ? mapleInputState[player].fullAxes[axis] + 0x8000 : 0x8000;
@@ -170,6 +178,10 @@ void JvsBoard::readSwitches(const u32 *buttons, u32 *v) const
 			continue;
 		if (keys & NAOMI_RELOAD_KEY)
 			keys |= NAOMI_BTN0_KEY;
+		// light gun (reported as analog channels): pulling the trigger off the screen, or reloading,
+		// also presses button 2, the off-screen sensor
+		if ((int)player < gunPlayers && (keys & NAOMI_BTN0_KEY) && gunOff(player, buttons[player]))
+			keys |= NAOMI_BTN1_KEY;
 		if (player == 1)
 			for (u32 i = 0; i < 32; i++)
 				if (keys & (1 << i))
@@ -293,9 +305,22 @@ u32 JvsBoard::message(const u8 *in, u32 inLen, u8 *out)
 				case 0x22:	// analog inputs, 16 bits each
 				{
 					put(1);
+					u32 ch = 0;
+					// light guns first: x, y per player, 0 off the screen
+					for (; (int)(ch / 2) < gunPlayers && ch / 2 < kPlayers && ch < in[i + 1]; ch += 2)
+					{
+						const u32 p = ch / 2;
+						u16 x = 0, y = 0;
+						if (!gunOff(p, buttons[p])) {
+							x = (u16)(mapleInputState[p].absPos.x * 0xFFFF / 639);
+							y = (u16)(mapleInputState[p].absPos.y * 0xFFFF / 479);
+						}
+						put(x >> 8); put(x);
+						put(y >> 8); put(y);
+					}
 					u32 player = 0;
-					u32 axis = 0;
-					for (u32 ch = 0; ch < in[i + 1]; ch++, axis++)
+					u32 axis = ch;
+					for (; ch < in[i + 1]; ch++, axis++)
 					{
 						u16 value;
 						if (NaomiGameInputs != nullptr)
