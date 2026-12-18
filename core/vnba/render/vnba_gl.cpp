@@ -116,6 +116,7 @@ void main()
 
 // shared shading code: the PowerVR texture/shading pipeline for one polygon
 const char *kShading = R"(
+uniform bool nativeDepth;
 uniform int texMode;	// 0 none, 1 texture, 2 palette indices
 uniform sampler2D tex;
 uniform sampler2D palTex;
@@ -180,7 +181,8 @@ vec4 shade()
 	if (clipInside && gl_FragCoord.x >= clipRect.x && gl_FragCoord.x <= clipRect.z
 			&& gl_FragCoord.y >= clipRect.y && gl_FragCoord.y <= clipRect.w)
 		discard;
-	fragZ = vZ;
+	// native depth: 1/w = z comes with the fragment itself (robust where the GPU clips huge polygons)
+	fragZ = nativeDepth ? gl_FragCoord.w : vZ;
 	vUv = vUvZ.xy / vUvZ.z;
 	vBase = gouraud ? vBaseZ / vUvZ.z : vBaseF;
 	vOffs = gouraud ? vOffsZ / vUvZ.z : vOffsF;
@@ -329,10 +331,16 @@ const char *kModvolVS = R"(#version 430 core
 layout(location = 0) in vec3 inPos;
 uniform mat4 ndcMat;
 uniform float invMaxZ;
+uniform bool nativeDepth;
 void main()
 {
 	vec4 p = ndcMat * vec4(inPos, 1.0);
-	gl_Position = vec4(p.xy, p.z * invMaxZ, 1.0);
+	float z = p.z;
+	// same arithmetic as the scene shader, so volume and scene depths compare exactly
+	if (nativeDepth && z > 1e-6)
+		gl_Position = vec4(p.xy / z, invMaxZ, 1.0 / z);
+	else
+		gl_Position = vec4(p.xy, z * invMaxZ, 1.0);
 })";
 
 // translucent modifier volumes: mark the fragments of shadow-enabled polygons that lie inside a
@@ -553,8 +561,26 @@ class VnbaGLRenderer final : public Renderer
 		glUniform1i(u.nativeDepth, config::NativeDepthInterpolation ? 1 : 0);
 	}
 
+	// native depth interpolation needs every vertex in front (z = 1/w > 0): the hardware also
+	// draws polygons with vertices at or behind the eye, which the GPU would clip away (w = 1/z)
+	bool nativeDepthFor(const PolyParam& pp) const
+	{
+		if (!config::NativeDepthInterpolation)
+			return false;
+		static const int dbg = getenv("VNBA_ND_LOG") ? 1 : 0;
+		for (u32 k = pp.first; k < pp.first + pp.count && k < ctx->idx.size(); k++) {
+			const u32 v = ctx->idx[k];
+			if (v < ctx->verts.size() && !(ctx->verts[v].z > 1e-6f && ctx->verts[v].z < 1e30f)) {
+				if (dbg) fprintf(stderr, "nd off: poly %u z=%g\n", pp.first, ctx->verts[v].z);
+				return false;
+			}
+		}
+		return true;
+	}
+
 	void setPolyState(const PolyParam& pp, const Uniforms& u)
 	{
+		glUniform1i(u.nativeDepth, nativeDepthFor(pp) ? 1 : 0);
 		const bool texOn = pp.pcw.Texture && pp.texture != nullptr;
 		vnba::Texture *t = texOn ? reinterpret_cast<vnba::Texture *>(pp.texture) : nullptr;
 		int mode = 0;
@@ -648,6 +674,7 @@ class VnbaGLRenderer final : public Renderer
 		glUseProgram(progModvol);
 		glUniformMatrix4fv(glGetUniformLocation(progModvol, "ndcMat"), 1, GL_FALSE, &view.ndc()[0][0]);
 		glUniform1f(glGetUniformLocation(progModvol, "invMaxZ"), 1.f / maxZ());
+		glUniform1i(glGetUniformLocation(progModvol, "nativeDepth"), config::NativeDepthInterpolation ? 1 : 0);
 		glBindVertexArray(mvVao);
 		glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 		glDepthMask(GL_FALSE);
@@ -911,6 +938,7 @@ class VnbaGLRenderer final : public Renderer
 		glUseProgram(progTrModvol);
 		glUniformMatrix4fv(glGetUniformLocation(progTrModvol, "ndcMat"), 1, GL_FALSE, &view.ndc()[0][0]);
 		glUniform1f(glGetUniformLocation(progTrModvol, "invMaxZ"), 1.f / maxZ());
+		glUniform1i(glGetUniformLocation(progTrModvol, "nativeDepth"), config::NativeDepthInterpolation ? 1 : 0);
 		glUniform1ui(glGetUniformLocation(progTrModvol, "maxNodes"), maxNodes);
 		const GLint uMode = glGetUniformLocation(progTrModvol, "mode");
 		glBindVertexArray(mvVao);

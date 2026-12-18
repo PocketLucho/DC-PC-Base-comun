@@ -577,6 +577,23 @@ class VnbaVkRenderer final : public Renderer
 	}
 
 	// ------------------------------------------------------------ frame state
+	// native depth interpolation needs every vertex in front (z = 1/w > 0): the hardware also
+	// draws polygons with vertices at or behind the eye, which the GPU would clip away (w = 1/z)
+	bool nativeDepthFor(const PolyParam& pp) const
+	{
+		if (!config::NativeDepthInterpolation)
+			return false;
+		static const int dbg = getenv("VNBA_ND_LOG") ? 1 : 0;
+		for (u32 k = pp.first; k < pp.first + pp.count && k < ctx->idx.size(); k++) {
+			const u32 v = ctx->idx[k];
+			if (v < ctx->verts.size() && !(ctx->verts[v].z > 1e-6f && ctx->verts[v].z < 1e30f)) {
+				if (dbg) fprintf(stderr, "nd off: poly %u z=%g\n", pp.first, ctx->verts[v].z);
+				return false;
+			}
+		}
+		return true;
+	}
+
 	float maxZ() const
 	{
 		float z = ctx->fZ_max;
@@ -822,7 +839,7 @@ class VnbaVkRenderer final : public Renderer
 		if (pp.tsp.ColorClamp) pc.flags |= 1 << 10;
 		pc.flags |= (pp.tsp.FogCtrl & 3) << 11;
 		if (pp.pcw.Gouraud) pc.flags |= 1 << 13;
-		if (config::NativeDepthInterpolation) pc.flags |= 1 << 15;
+		if (nativeDepthFor(pp)) pc.flags |= 1 << 15;
 		s.cull = pp.isp.CullMode >= 2 ? (pp.isp.CullMode == 2 ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_FRONT_BIT) : VK_CULL_MODE_NONE;
 		static const VkCompareOp kDepth[8] = { VK_COMPARE_OP_NEVER, VK_COMPARE_OP_LESS, VK_COMPARE_OP_EQUAL, VK_COMPARE_OP_LESS_OR_EQUAL,
 			VK_COMPARE_OP_GREATER, VK_COMPARE_OP_NOT_EQUAL, VK_COMPARE_OP_GREATER_OR_EQUAL, VK_COMPARE_OP_ALWAYS };
@@ -886,6 +903,11 @@ class VnbaVkRenderer final : public Renderer
 			return;
 		baseClipping();
 		bindModvolGeometry();
+		{
+			PolyPC pc {};
+			if (config::NativeDepthInterpolation) pc.flags = 1u << 15;
+			VK.vkCmdPushConstants(cmd(), layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+		}
 		int groupStart = -1;
 		for (u32 i = first; i < first + count && i < ctx->global_param_mvo.size(); i++) {
 			const ModifierVolumeParam& mv = ctx->global_param_mvo[i];
@@ -1015,6 +1037,7 @@ class VnbaVkRenderer final : public Renderer
 			use(pTrModvol, s);
 			PolyPC pc {};
 			pc.blendMode = (u32)mode;
+			if (config::NativeDepthInterpolation) pc.flags = 1u << 15;
 			VK.vkCmdPushConstants(cmd(), layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
 			VK.vkCmdDraw(cmd(), vcount * 3, 1, vfirst * 3, 0);
 			// each draw sees the previous one's results

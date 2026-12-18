@@ -49,7 +49,7 @@ vec4 shade()
 			&& gl_FragCoord.y >= pc.clipRect.y && gl_FragCoord.y <= pc.clipRect.w)
 		discard;
 	const uint texMode = pc.flags & 3u, shadInstr = (pc.flags >> 5) & 3u, fogCtrl = (pc.flags >> 11) & 3u;
-	fragZ = vZ;
+	fragZ = (pc.flags & (1u << 15)) != 0u ? gl_FragCoord.w : vZ;
 	vUv = vUvZ.xy / vUvZ.z;
 	vBase = flag(13) ? vBaseZ / vUvZ.z : vBaseF;
 	vOffs = flag(13) ? vOffsZ / vUvZ.z : vOffsF;
