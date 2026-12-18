@@ -91,6 +91,9 @@ struct Profile
 	void (*runHook)(uint32_t pc, Sh4Context *ctx);
 	// once per emulated frame, before it runs (settings the game keeps in RAM, for example)
 	void (*frameTick)();
+	// before the game reads the cabinet EEPROM (128 bytes) through the MIE: its settings there
+	// (free play...), written with eepromWrite
+	void (*eepromRead)(uint8_t *eeprom);
 	const Option *options;		// Settings > Game
 	int optionCount;
 };
@@ -100,6 +103,9 @@ const Profile& profile();
 // the current value of the game's option 'index' (set by the program from its settings)
 int option(int index);
 void setOption(int index, int value);
+
+// a byte of the cabinet EEPROM's system (offset 2-17) or game record, in both copies, with the CRC
+void eepromWrite(uint8_t *eeprom, uint32_t offset, uint8_t value);
 
 // the standard NAOMI BIOS revisions (naomi.zip), for games that boot with it
 extern const BiosFile kNaomiBios[];

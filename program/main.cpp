@@ -337,8 +337,8 @@ static SDL_GameController *pad;
 static uint16_t padBits;	// libretro joypad bitmask (keyboard | gamepad)
 
 // ---- light guns (games whose profile has lightGuns): player 1 aims with the mouse (left button
-// fires, right button reloads) or the gamepad's right stick (R2 / A fire, L2 / B reload)
-struct Gun { float x = 0.5f, y = 0.5f; bool in = false, trigger = false, reload = false; };
+// fires, right button reloads, middle button = START) or a gamepad stick (A / R2 fire, B / L2 reload)
+struct Gun { float x = 0.5f, y = 0.5f; bool in = false, trigger = false, reload = false, start = false; };
 static Gun guns[2];
 static Uint32 gunPadUsed;	// last time the gamepad aimed (the mouse takes over when it moves)
 static float gamePictureAspect();
@@ -357,8 +357,12 @@ static void updateGuns(bool active)
 	lastMx = mx; lastMy = my;
 	bool padTrig = false, padReload = false;
 	if (pad) {
-		const float ax = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX) / 32767.f;
-		const float ay = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY) / 32767.f;
+		// either stick aims (the joystick has no other use in a light gun game)
+		float ax = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX) / 32767.f;
+		float ay = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY) / 32767.f;
+		const float rx = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX) / 32767.f;
+		const float ry = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY) / 32767.f;
+		if (std::fabs(rx) + std::fabs(ry) > std::fabs(ax) + std::fabs(ay)) { ax = rx; ay = ry; }
 		auto dz = [](float v) { return std::fabs(v) < 0.18f ? 0.f : v; };
 		if (dz(ax) != 0 || dz(ay) != 0) {
 			if (SDL_GetTicks() - gunPadUsed > 1000) { g.x = std::clamp(g.x, 0.f, 1.f); g.y = std::clamp(g.y, 0.f, 1.f); }
@@ -377,6 +381,7 @@ static void updateGuns(bool active)
 	}
 	g.trigger = active && ((mb & SDL_BUTTON(SDL_BUTTON_LEFT)) || padTrig);
 	g.reload = active && ((mb & SDL_BUTTON(SDL_BUTTON_RIGHT)) || padReload);
+	g.start = active && (mb & SDL_BUTTON(SDL_BUTTON_MIDDLE));
 	// no system cursor over the game: the crosshair shows where the gun points
 	SDL_ShowCursor(active && g.in ? SDL_DISABLE : SDL_ENABLE);
 }
@@ -426,6 +431,9 @@ static const Bind kBinds[] = {
 	{ "down", "Abajo", "Down", RETRO_DEVICE_ID_JOYPAD_DOWN, SDL_SCANCODE_DOWN, SDL_CONTROLLER_BUTTON_DPAD_DOWN },
 	{ "left", "Izquierda", "Left", RETRO_DEVICE_ID_JOYPAD_LEFT, SDL_SCANCODE_LEFT, SDL_CONTROLLER_BUTTON_DPAD_LEFT },
 	{ "right", "Derecha", "Right", RETRO_DEVICE_ID_JOYPAD_RIGHT, SDL_SCANCODE_RIGHT, SDL_CONTROLLER_BUTTON_DPAD_RIGHT },
+	// the cabinet's switches: the game's own test menu (difficulty, lives, gun calibration...)
+	{ "test", "Test", "Test", RETRO_DEVICE_ID_JOYPAD_L3, SDL_SCANCODE_F2, -1 },
+	{ "service", "Servicio", "Service", RETRO_DEVICE_ID_JOYPAD_R3, SDL_SCANCODE_F3, -1 },
 };
 constexpr int kNumBinds = (int)(sizeof(kBinds) / sizeof(kBinds[0]));
 constexpr int kNone = -1, kTrigger = 100;
@@ -1372,6 +1380,7 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 		}
 		padBits = inMenu ? 0 : (uint16_t)(keyBits | readPadGame());
 		updateGuns(!inMenu && running);
+		if (guns[0].start) padBits |= 1 << RETRO_DEVICE_ID_JOYPAD_START;	// middle mouse button
 		if (!inMenu) capturing = -1;
 
 		// notices for the menu: a new version found by the check at start, older game code

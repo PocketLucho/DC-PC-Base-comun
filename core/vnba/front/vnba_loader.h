@@ -22,5 +22,6 @@ const std::string& setName();
 // NAOMI EEPROM defaults for this game (game ID, cabinet, coin settings) and the region checks,
 // applied to the MIE's EEPROM once it exists. Reloads the BIOS if the region has to change.
 void configureEeprom(u8 *eeprom);
+void eepromSet(u8 *eeprom, u32 offset, u8 value);	// keeps both copies and their CRC
 
 } // namespace vnba::loader

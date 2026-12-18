@@ -475,8 +475,8 @@ public:
 #else
 		maple_device::serialize(ser);
 #endif
-		ser << false;	// "crazy" firmware mode (other games' bridge programs)
-		ser << false;	// House of the Dead 2 prototype mode
+		ser << crazyMode;
+		ser << hotd2p;
 		ser << repeatRequest;
 		ser << receiveLength;
 		ser << receiveBuffer;
@@ -494,8 +494,8 @@ public:
 #else
 		maple_device::deserialize(deser);
 #endif
-		deser.skip<bool>();
-		deser.skip<bool>();
+		deser >> crazyMode;
+		deser >> hotd2p;
 		deser >> repeatRequest;
 		deser >> receiveLength;
 		deser >> receiveBuffer;
@@ -527,6 +527,11 @@ private:
 	u8 senseLine(u32 node) const { return node == boards.size() ? 0x8E : 0x8F; }
 
 	std::vector<JvsBoard> boards;
+	// games that upload their own MIE program use variants of the protocol (Flycast's names):
+	// Crazy Taxi and The House of the Dead 2 swap the 0x13 / 0x17 commands ("crazy" mode), the HOTD2
+	// prototype also transmits on 0x15
+	bool crazyMode = false;
+	bool hotd2p = false;
 	u8 repeatRequest[32][256] {};	// per node: length, then the request appended to transmissions
 	u8 receiveBuffer[32][258] {};	// per channel: answers waiting to be read
 	u32 receiveLength[32] {};
@@ -544,6 +549,13 @@ u32 Mie::RawDma(const u32 *inWords, u32 inLen, u32 *outWords)
 	const u8 *in = (const u8 *)inWords + 4;
 	const u32 dataLen = inLen - 4;
 	const u32 cmd = inWords[0] & 0xff;
+	static int mapleLog = getenv("VNBA_MAPLE_LOG") ? atoi(getenv("VNBA_MAPLE_LOG")) : 0;	// tests
+	if (mapleLog > 0) {
+		mapleLog--;
+		fprintf(stderr, "MAPLE cmd %02x len %u:", cmd, inLen);
+		for (u32 k = 0; k < std::min(inLen, 24u); k++) fprintf(stderr, " %02x", ((const u8 *)inWords)[k]);
+		fprintf(stderr, "\n");
+	}
 	outp = (u8 *)outWords;
 	outLen = 0;
 
@@ -583,8 +595,12 @@ u32 Mie::RawDma(const u32 *inWords, u32 inLen, u32 *outWords)
 			memset(firmware.get(), 0, kSize + 0x20);
 		}
 		if (in[1] == 0xff) {	// end of upload
-			// Flycast switches to the protocol variants of two other games' programs here
-			INFO_LOG(MAPLE, "VNBA: MIE program uploaded, hash %08x", XXH32(firmware.get(), kSize, 0));
+			const u32 hash = XXH32(firmware.get(), kSize, 0);
+			INFO_LOG(MAPLE, "VNBA: MIE program uploaded, hash %08x", hash);
+			hotd2p = hash == 0xa6784e26;
+			crazyMode = hash == 0xa7c50459	// Crazy Taxi
+					|| hash == 0xae841e36	// The House of the Dead 2
+					|| hotd2p;
 			firmware.reset();
 			for (auto& r : repeatRequest)
 				r[0] = 0;
@@ -627,9 +643,25 @@ void Mie::send(u32 node, u32 channel, u32 len, const u8 *data)
 		return;
 	u8 answer[256];
 	const u32 n = boards[node - 1].message(data, len, answer);
+	static int jvsLog = getenv("VNBA_JVS_LOG") ? atoi(getenv("VNBA_JVS_LOG")) : 0;	// tests: packets to log
+	if (jvsLog > 0) {
+		jvsLog--;
+		fprintf(stderr, "JVS %u >", node);
+		for (u32 k = 0; k < len; k++) fprintf(stderr, " %02x", data[k]);
+		fprintf(stderr, "  <");
+		for (u32 k = 0; k < n; k++) fprintf(stderr, " %02x", answer[k]);
+		fprintf(stderr, "\n");
+	}
 	if (n == 0 || receiveLength[channel] + n + 3 > sizeof(receiveBuffer[0]))
 		return;
 	u8 *p = &receiveBuffer[channel][receiveLength[channel]];
+	if (crazyMode) {	// that program's framing: status, length, answer
+		p[0] = 0;	// ok
+		p[1] = n;
+		memcpy(p + 2, answer, n);
+		receiveLength[channel] += n + 2;
+		return;
+	}
 	p[0] = node;
 	p[1] = 0;	// ok
 	p[2] = n;
@@ -684,7 +716,7 @@ void Mie::receive(u32 channel)
 	}
 	w8(0);
 	w8(channel);
-	w8(senseLine(receiveBuffer[channel][0]));
+	w8(crazyMode ? 0x8E : senseLine(receiveBuffer[channel][0]));
 	const u32 pad = words * 4 - kHeader;
 	memcpy(outp, receiveBuffer[channel], receiveLength[channel]);
 	memset(outp + receiveLength[channel], 0, pad - receiveLength[channel]);
@@ -699,7 +731,9 @@ void Mie::jvsCommand(const u8 *in, u32 inLen)
 		reply(MDRS_JVSReply);
 		return;
 	}
-	const u32 sub = in[0];
+	u32 sub = in[0];
+	if (crazyMode && (sub == 0x13 || sub == 0x17))	// that program's protocol: 0x13 and 0x17 swapped
+		sub ^= 0x13 ^ 0x17;
 	u8 node = 0;
 	const u8 *cmd = nullptr;
 	u32 len = 0;
@@ -740,6 +774,10 @@ void Mie::jvsCommand(const u8 *in, u32 inLen)
 		break;
 	case 0x15:	// receive
 		receive(in[1]);
+		if (hotd2p) {	// that prototype's program also transmits here
+			sendWithRepeat(node, channel, true, len, cmd, false);
+			txReply(0x18, senseLine(node));
+		}
 		break;
 	case 0x17:	// transmit
 		receiveLength[channel] = 0;
@@ -798,6 +836,8 @@ void Mie::jvsCommand(const u8 *in, u32 inLen)
 	}
 	case 0x03:	// EEPROM read: from the address to the end
 	{
+		if (vnba::game::profile().eepromRead)	// the game's settings there (free play...)
+			vnba::game::profile().eepromRead(eeprom);
 		const int addr = in[1] % sizeof(eeprom);
 		reply(MDRS_JVSReply, sizeof(eeprom) / 4);
 		wbytes(eeprom + addr, sizeof(eeprom) - addr);

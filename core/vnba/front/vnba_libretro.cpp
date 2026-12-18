@@ -314,6 +314,11 @@ void readPort(u32 port)
 			continue;	// the test switch only on request
 		setKey(port, kNaomiKeys[id], buttons & (1 << id));
 	}
+	static const bool inputLog = getenv("VNBA_INPUT_LOG") != nullptr;	// tests
+	if (inputLog) {
+		static int16_t last[4];
+		if (buttons != last[port & 3]) { fprintf(stderr, "input %u: %04x kcode %08x\n", port, (u16)buttons, kcode[port]); last[port & 3] = buttons; }
+	}
 	// light gun (the game's profile): screen position -0x7fff..0x7fff over the game's picture
 	if ((int)port < vnba::game::profile().lightGuns)
 	{

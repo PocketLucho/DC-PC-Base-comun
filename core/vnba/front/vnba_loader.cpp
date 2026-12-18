@@ -457,9 +457,14 @@ void configureEeprom(u8 *eeprom)
 		write(9, 27 - 1);
 }
 
+// for the games' patches (vnba::game::eepromWrite)
+void eepromSet(u8 *eeprom, u32 offset, u8 value) { eepromWrite(eeprom, offset, value); }
+
 } // namespace vnba::loader
 
 namespace vnba::game {
+void eepromWrite(u8 *eeprom, u32 offset, u8 value) { vnba::loader::eepromSet(eeprom, offset, value); }
+
 // the NAOMI BIOS revisions in naomi.zip, per region
 const BiosFile kNaomiBios[] = {
 	{ 0, "epr-21576h.ic27", 0xd4895685 },
