@@ -590,6 +590,9 @@ static uintptr_t getFb() { return fbo; }
 static retro_proc_address_t getProc(const char *s) { return (retro_proc_address_t)SDL_GL_GetProcAddress(s); }
 
 static std::string dataDir, saveDir;
+// a start with Vulkan or DirectX 11 in progress: if the program dies before showing the game, the next
+// start uses OpenGL (otherwise a crashing driver would need vnba.ini edited by hand)
+static std::string gfxMarker() { return dataDir + "/graphics_starting"; }
 // why a graphics option could not be used (data/graphics.log, and the console)
 static void graphicsLog(const std::string& line)
 {
@@ -1178,6 +1181,14 @@ int main(int argc, char **argv)
 	// graphics: Vulkan 1.3 (option "Graphics API"), else OpenGL 4.3 core (3.3: menus only, no picture)
 	const int ww = cfg.geti("window_w", 1280), wh = cfg.geti("window_h", 720);
 	std::string vkError;
+	if (cfg.gets("gfx", "opengl") != "opengl" && !generating && exists(gfxMarker())) {
+		graphicsLog(std::string(gfxName(cfg.gets("gfx", "opengl"))) + ": the last start stopped before showing the game (using OpenGL)");
+		cfg.set("gfx", std::string("opengl"));
+		cfg.save();
+	}
+	std::remove(gfxMarker().c_str());
+	if (cfg.gets("gfx", "opengl") != "opengl" && !generating)
+		if (FILE *f = fopen(gfxMarker().c_str(), "w")) fclose(f);
 #ifdef _WIN32
 	if (cfg.gets("gfx", "opengl") == "d3d11" && !generating) {
 		std::string d3dError;
@@ -1664,6 +1675,8 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 			}
 			if (running && !inMenu && dw > 0 && dh > 0) f.quads = crosshairQuads(dw, dh, f.gameRect, f.quadRect, f.quadCol, 24);
 			f.screenshot = shotAt(++frame);
+			static bool startOk;
+			if (!startOk && gameFrames >= 300) { startOk = true; std::remove(gfxMarker().c_str()); }	// the game ran on screen: the start went well
 #ifdef _WIN32
 			if (useD3D) d3dp::present(f); else
 #endif
@@ -1800,6 +1813,7 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 #endif
 	if (gameLoaded) core.retro_unload_game();
 	core.retro_deinit();
+	std::remove(gfxMarker().c_str());
 	if (useVk) vkp::shutdown();
 #ifdef _WIN32
 	if (useD3D) d3dp::shutdown();
