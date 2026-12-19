@@ -365,7 +365,12 @@ const char *rowHelp(const Row& r)
 	case VR_FXAA: return T("Suaviza los bordes al mostrar la imagen. Con DirectX 11 y OpenGL.", "Smooths edges when the picture is shown. With DirectX 11 and OpenGL.");
 	case VR_SORT: return T("Ordena las transparencias píxel a píxel como la placa real. Desactívalo en gráficas lentas (Intel): mucho más rápido, algún reflejo menos preciso.",
 			"Sorts transparency per pixel like the real board. Turn it off on slow GPUs (Intel): much faster, some reflections less accurate.");
+#ifdef _WIN32
+	case VR_API: return T("Cambia el motor gráfico: OpenGL, Vulkan o DirectX 11. Si uno va lento o da problemas en tu PC, prueba otro.",
+			"Changes the graphics backend: OpenGL, Vulkan or DirectX 11. If one is slow or misbehaves on your PC, try another.");
+#else
 	case VR_API: return T("Cambia el motor gráfico. Si uno da problemas en tu PC, prueba otro.", "Changes the graphics backend. If one misbehaves on your PC, try another.");
+#endif
 	case VR_VSYNC: return T("Evita el desgarro de la imagen.", "Avoids screen tearing.");
 	case VR_FULL: return T("También con F11 o Alt+Intro.", "Also with F11 or Alt+Enter.");
 	case VR_TEXFILTER: return T("Filtra los logos, rótulos y demás imágenes planas que el juego dibuja sin suavizar.", "Filters the logos, captions and other flat images the game draws unfiltered.");

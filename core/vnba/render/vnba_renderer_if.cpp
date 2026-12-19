@@ -39,6 +39,8 @@ void retro_resize_renderer(int w, int h, float aspectRatio);
 Renderer *rend_VnbaGL();
 Renderer *rend_VnbaVK();
 bool vnba_use_vulkan();
+Renderer *rend_VnbaD3D11();
+bool vnba_use_d3d11();
 
 u32 FrameCount = 1;
 Renderer *renderer;
@@ -424,11 +426,11 @@ bool rend_init_renderer()
 {
 	rendererEnabled = true;
 	if (renderer == nullptr)
-		renderer = vnba_use_vulkan() ? rend_VnbaVK() : rend_VnbaGL();
+		renderer = vnba_use_d3d11() ? rend_VnbaD3D11() : vnba_use_vulkan() ? rend_VnbaVK() : rend_VnbaGL();
 	if (renderer->Init())
 		return true;
 	ERROR_LOG(RENDERER, "VNBA renderer failed to initialize (%s needed): nothing will be drawn",
-			vnba_use_vulkan() ? "Vulkan 1.3" : "OpenGL 4.3");
+			vnba_use_d3d11() ? "Direct3D 11" : vnba_use_vulkan() ? "Vulkan 1.3" : "OpenGL 4.3");
 	delete renderer;
 	renderer = new NullRenderer();
 	renderer->Init();

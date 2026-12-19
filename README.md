@@ -7,7 +7,7 @@ only what belongs to the game.
 What the base provides:
 
 * **Runtime** (`core/vnba`, `core/hw/sh4/aot`, `runtime/`): the emulated NAOMI board (SH-4 for
-  what is not precompiled, memory, PowerVR2 renderer for OpenGL 4.3 and Vulkan 1.3, AICA sound with
+  what is not precompiled, memory, PowerVR2 renderer for OpenGL 4.3, Vulkan 1.3 and Direct3D 11 (Windows), AICA sound with
   its ARM7, Maple/JVS, cartridge and BIOS loader, EEPROM), the executor of the recompiled blocks and
   the BIOS-free boot snapshot.
 * **Code generator** (`core/vnba/gen`): turns the game's program into C++ blocks on the player's PC
@@ -51,7 +51,10 @@ gun positions are not exchanged yet).
 
 ## Rendering
 
-OpenGL 4.3 or Vulkan 1.3, both with the same features. Native depth interpolation is on by default
+OpenGL 4.3, Vulkan 1.3 or Direct3D 11 (Windows, feature level 11_0: `core/vnba/render/vnba_d3d11.cpp`, HLSL compiled
+at start with the system's d3dcompiler_47.dll; presentation in `program/d3d_present.cpp`), all with the same
+features. A graphics option that cannot start falls back to OpenGL and writes why to `data/graphics.log`.
+The HLSL can be checked on Linux with glslang's HLSL front end (`glslangValidator -D -V -S frag -e <entry>`). Native depth interpolation is on by default
 (cfg `native_depth`): the GPU interpolates in perspective, which avoids the texture glitches Intel GPUs
 showed on HOTD2's floors. "Accurate transparency" (cfg `per_pixel`) sorts translucent fragments per
 pixel; off, translucent polygons are sorted far to near and blended in one pass, much lighter on slow

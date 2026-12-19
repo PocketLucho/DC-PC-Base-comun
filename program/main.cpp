@@ -14,6 +14,9 @@
 #include "libretro.h"
 #include "ui/vnba/vnba_menu.h"
 #include "vk_present.h"
+#ifdef _WIN32
+#include "d3d_present.h"
+#endif
 #include "updater.h"
 #include "vnba/gen/vnba_gen_version.h"
 #ifdef VNBA_STATIC_RUNTIME
@@ -183,6 +186,10 @@ static bool noticeShown;
 static std::string osdNotice;	// a message over the game for a few seconds
 static Uint32 osdNoticeUntil;
 static bool useVk;	// graphics option "Vulkan" (vk_present.cpp), OpenGL otherwise
+static bool useD3D;	// graphics option "DirectX 11" (d3d_present.cpp, Windows)
+static bool useGL() { return !useVk && !useD3D; }
+// the graphics option: "opengl", "vulkan" or (Windows) "d3d11"
+static const char *gfxName(const std::string& g) { return g == "vulkan" ? "Vulkan" : g == "d3d11" ? "DirectX 11" : "OpenGL"; }
 static bool gameLoaded, running;	// running = the game has been started from the launcher
 static std::string romPath;
 
@@ -583,6 +590,15 @@ static uintptr_t getFb() { return fbo; }
 static retro_proc_address_t getProc(const char *s) { return (retro_proc_address_t)SDL_GL_GetProcAddress(s); }
 
 static std::string dataDir, saveDir;
+// why a graphics option could not be used (data/graphics.log, and the console)
+static void graphicsLog(const std::string& line)
+{
+	fprintf(stderr, "%s\n", line.c_str());
+	if (FILE *f = fopen((dataDir + "/graphics.log").c_str(), "a")) {
+		fprintf(f, "%s\n", line.c_str());
+		fclose(f);
+	}
+}
 static std::map<std::string, std::string> coreOptions()
 {
 	std::map<std::string, std::string> o;
@@ -627,7 +643,7 @@ static bool envCb(unsigned cmd, void *data)
 	case RETRO_ENVIRONMENT_SET_GEOMETRY: return true;
 	case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {
 		auto *av = (retro_system_av_info *)data;
-		if (!useVk) ensureFbo(av->geometry.max_width, av->geometry.max_height);
+		if (useGL()) ensureFbo(av->geometry.max_width, av->geometry.max_height);
 		return true; }
 	case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: *(unsigned *)data = 0; return true;
 	case RETRO_ENVIRONMENT_GET_LANGUAGE: *(unsigned *)data = RETRO_LANGUAGE_ENGLISH; return true;
@@ -828,7 +844,7 @@ public:
 			float k = kScales[std::clamp(cfg.geti("res", 2), 0, 7)];
 			snprintf(v, sizeof(v), "%gx  ·  %dx%d", k, (int)((vnba::game::profile().widescreen && cfg.getb("widescreen", true) ? 854 : 640) * k), (int)(480 * k));
 			break; }
-		case VR_API: snprintf(v, sizeof(v), "%s", cfg.gets("gfx", "opengl") == "vulkan" ? "Vulkan" : "OpenGL"); break;
+		case VR_API: snprintf(v, sizeof(v), "%s", gfxName(cfg.gets("gfx", "opengl"))); break;
 		case VR_LATENCY: snprintf(v, sizeof(v), "%d ms", kLatency[std::clamp(cfg.geti("latency", 2), 0, 4)]); break;
 		case VR_REGION: {
 			static const char *es[4] = { "Japón", "EE. UU.", "Exportación", "Corea" }, *e[4] = { "Japan", "USA", "Export", "Korea" };
@@ -934,12 +950,22 @@ public:
 			optionsChanged = true;	// at once (the renderer reads it every frame)
 			break;
 		case VR_API:
-			cfg.set("gfx", std::string(cfg.gets("gfx", "opengl") == "vulkan" ? "opengl" : "vulkan"));
+			{	// OpenGL -> Vulkan (-> DirectX 11 on Windows) -> OpenGL
+				const std::string g = cfg.gets("gfx", "opengl");
+#ifdef _WIN32
+				cfg.set("gfx", std::string(g == "vulkan" ? "d3d11" : g == "d3d11" ? "opengl" : "vulkan"));
+#else
+				cfg.set("gfx", std::string(g == "vulkan" ? "opengl" : "vulkan"));
+#endif
+			}
 			msg = T("Se aplica la próxima vez que abras el programa", "Applies the next time the program starts");
 			break;
 		case VR_VSYNC:
 			cfg.set("vsync", onOff(cfg.getb("vsync", true)));
 			if (useVk) vkp::setVsync(cfg.getb("vsync", true));
+#ifdef _WIN32
+			else if (useD3D) d3dp::setVsync(cfg.getb("vsync", true));
+#endif
 			else SDL_GL_SetSwapInterval(cfg.getb("vsync", true) ? 1 : 0);
 			break;
 		case VR_FULL: setFullscreen(onOff((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0)); return "";
@@ -1046,6 +1072,9 @@ public:
 		if (exists(romPath)) s.rom = GAME.romZip;
 		s.blocks = core.retro_vnba_block_count ? core.retro_vnba_block_count() : 0;
 		s.graphics = useVk ? "Vulkan · " + vkp::deviceName().substr(0, vkp::deviceName().find(" (")) : std::string("OpenGL 4.3") + T(" · por píxel", " · per pixel");
+#ifdef _WIN32
+		if (useD3D) s.graphics = "DirectX 11 · " + d3dp::deviceName();
+#endif
 		if (pad) s.gamepad = SDL_GameControllerName(pad) ? SDL_GameControllerName(pad) : "Gamepad";
 		return s;
 	}
@@ -1149,15 +1178,26 @@ int main(int argc, char **argv)
 	// graphics: Vulkan 1.3 (option "Graphics API"), else OpenGL 4.3 core (3.3: menus only, no picture)
 	const int ww = cfg.geti("window_w", 1280), wh = cfg.geti("window_h", 720);
 	std::string vkError;
+#ifdef _WIN32
+	if (cfg.gets("gfx", "opengl") == "d3d11" && !generating) {
+		std::string d3dError;
+		window = SDL_CreateWindow(VNBA_TITLE, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ww, wh,
+				SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+		if (!window) d3dError = SDL_GetError();
+		else if (d3dp::init(window, cfg.getb("vsync", true), d3dError)) useD3D = true;
+		else { d3dp::shutdown(); SDL_DestroyWindow(window); window = nullptr; }
+		if (!useD3D) graphicsLog("DirectX 11: " + d3dError + " (using OpenGL)");
+	}
+#endif
 	if (cfg.gets("gfx", "opengl") == "vulkan" && !generating) {
 		window = SDL_CreateWindow(VNBA_TITLE, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ww, wh,
 				SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
 		if (!window) vkError = SDL_GetError();
 		else if (vkp::init(window, cfg.getb("vsync", true), vkError)) useVk = true;
 		else { vkp::shutdown(); SDL_DestroyWindow(window); window = nullptr; }
-		if (!useVk) fprintf(stderr, "Vulkan: %s (using OpenGL)\n", vkError.c_str());
+		if (!useVk) graphicsLog("Vulkan: " + vkError + " (using OpenGL)");
 	}
-	if (!useVk) {
+	if (useGL()) {
 		SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
 		SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 		SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
@@ -1224,7 +1264,7 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 					std::string("The game could not be loaded (is data/") + GAME.biosZip + " missing the first time?).");
 	}
 	retro_system_av_info av {};
-	if (gameLoaded) { core.retro_get_system_av_info(&av); if (!useVk) ensureFbo(av.geometry.max_width, av.geometry.max_height); }
+	if (gameLoaded) { core.retro_get_system_av_info(&av); if (useGL()) ensureFbo(av.geometry.max_width, av.geometry.max_height); }
 	// updates: a quiet check at start (the launcher says so if there is a new version)
 	if (cfg.getb("update_check", true) && !generating) startUpdateCheck();
 #ifdef VNBA_STATIC_RUNTIME
@@ -1595,9 +1635,12 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 		// the selected item's pulse: the game's accent color (its profile), else orange
 		const uint32_t acc = GAME.menuColors[1];
 		const float pulseCol[3] = { acc ? (acc >> 16 & 255) / 255.f : 1.f, acc ? (acc >> 8 & 255) / 255.f : 0.63f, acc ? (acc & 255) / 255.f : 0.24f };
-		if (useVk) {
-			int dw, dh;
-			SDL_Vulkan_GetDrawableSize(window, &dw, &dh);
+		if (useVk || useD3D) {
+			int dw = 0, dh = 0;
+			if (useVk) SDL_Vulkan_GetDrawableSize(window, &dw, &dh);
+#ifdef _WIN32
+			else d3dp::drawableSize(&dw, &dh);
+#endif
 			vkp::Frame f;
 			f.game = running;
 			if (dw > 0 && dh > 0) gameRect(dw, dh, f.gameRect);
@@ -1621,6 +1664,9 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 			}
 			if (running && !inMenu && dw > 0 && dh > 0) f.quads = crosshairQuads(dw, dh, f.gameRect, f.quadRect, f.quadCol, 24);
 			f.screenshot = shotAt(++frame);
+#ifdef _WIN32
+			if (useD3D) d3dp::present(f); else
+#endif
 			vkp::present(f);
 		}
 		else {
@@ -1755,6 +1801,9 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 	if (gameLoaded) core.retro_unload_game();
 	core.retro_deinit();
 	if (useVk) vkp::shutdown();
+#ifdef _WIN32
+	if (useD3D) d3dp::shutdown();
+#endif
 	SDL_Quit();
 	return 0;
 }

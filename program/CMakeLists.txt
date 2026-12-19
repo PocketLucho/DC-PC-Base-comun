@@ -23,7 +23,7 @@ else()
 endif()
 
 set(PROGRAM naomi_program)
-add_executable(${PROGRAM} WIN32 main.cpp vk_present.cpp netplay.cpp updater.cpp ${ROOT}/core/ui/vnba/vnba_menu.cpp)
+add_executable(${PROGRAM} WIN32 main.cpp vk_present.cpp d3d_present.cpp netplay.cpp updater.cpp ${ROOT}/core/ui/vnba/vnba_menu.cpp)
 set_target_properties(${PROGRAM} PROPERTIES OUTPUT_NAME "${NAOMI_GAME_EXE}")
 
 # the emulated NAOMI and the game's profile

@@ -65,6 +65,7 @@ target_sources(vnba_runtime_objs PRIVATE
 	${CORE}/vnba/render/vnba_renderer_if.cpp
 	${CORE}/vnba/render/vnba_gl.cpp
 	${CORE}/vnba/render/vnba_vk.cpp
+	${CORE}/vnba/render/vnba_d3d11.cpp
 	${CORE}/vnba/render/vnba_ta.cpp
 	${CORE}/vnba/render/vnba_tex.cpp
 	${CORE}/vnba/render/vnba_view.cpp
