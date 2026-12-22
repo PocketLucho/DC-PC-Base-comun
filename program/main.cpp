@@ -90,7 +90,7 @@ struct Config
 	{
 		FILE *fp = fopen(file.c_str(), "w");
 		if (!fp) return;
-		fprintf(fp, "# VIRTUA NBA - RECOMP settings\n");
+		fprintf(fp, "# %s settings\n", vnba::game::profile().title);
 		for (auto& [k, v] : kv) fprintf(fp, "%s=%s\n", k.c_str(), v.c_str());
 		fclose(fp);
 	}

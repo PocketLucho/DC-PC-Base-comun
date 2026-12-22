@@ -35,6 +35,36 @@ void (*vnba_poly_hook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 bool (*vnba_sprite_hook)(const Vertex *quad, u32 listType);
 // the game's patches: a frame's display lists begin (false) / end (true)
 void (*vnba_ta_frame_hook)(bool end);
+// widescreen that shows more at the sides (config::Widescreen, the game unchanged): 2D layers drawn over
+// the whole 640 pixels (black bands, colour veils, backdrops) are widened by this factor around the centre
+// so they cover the wide frame too (1 = off)
+float vnba_fullwidth_widen = 1.f;
+// 1: a flat layer over exactly the 640 pixels
+static bool fullWidthLayer(const Vertex *v, u32 count)
+{
+	float minx = v[0].x, maxx = v[0].x;
+	for (u32 i = 1; i < count; i++) {
+		minx = std::min(minx, v[i].x);
+		maxx = std::max(maxx, v[i].x);
+		if (std::fabs(v[i].z - v[0].z) > std::fabs(v[0].z) * 1e-4f)
+			return false;
+	}
+	return minx >= -2.f && minx <= 2.f && maxx >= 638.f && maxx <= 642.f;
+}
+static void widenFullWidth(Vertex *v, u32 count)
+{
+	float minx = v[0].x, maxx = v[0].x;
+	for (u32 i = 1; i < count; i++) {
+		minx = std::min(minx, v[i].x);
+		maxx = std::max(maxx, v[i].x);
+		if (std::fabs(v[i].z - v[0].z) > std::fabs(v[0].z) * 1e-4f)
+			return;	// not flat: 3D geometry, already drawn wider by the wide view
+	}
+	if (minx < -2.f || minx > 2.f || maxx < 638.f || maxx > 642.f)
+		return;	// only layers that span exactly the 640 pixels
+	for (u32 i = 0; i < count; i++)
+		v[i].x = 320.f + (v[i].x - 320.f) * vnba_fullwidth_widen;
+}
 #else
 extern float vnba_sprite_squeeze;	// ta_vtx.cpp
 extern float vnba_sprite_keep_z;
@@ -392,13 +422,68 @@ private:
 		p.count = r.verts.size() - p.first;
 		if (vnba_poly_hook != nullptr && p.count > 0)
 			vnba_poly_hook(&r.verts[p.first], p.count, list, &p);
+		// wide view: plain full-width layers are widened; full-width pictures keep their proportions
+		// and get black bars over the sides
+		bool sides = false;
+		if (vnba_fullwidth_widen != 1.f && p.count > 0 && fullWidthLayer(&r.verts[p.first], p.count)) {
+			if (!p.pcw.Texture)
+				widenFullWidth(&r.verts[p.first], p.count);
+			else
+				sides = vnba_sprite_fill_edges;
+		}
 		if (p.count > 0) {
 			PolyParam copy = p;
 			ppList->push_back(copy);
 			cur = ppList->size() - 1;
 			pp()->first = r.verts.size();
 			pp()->count = 0;
+			if (sides) {
+				const u32 first = copy.first, count = copy.count;
+				sideStrip(first, count, false);
+				sideStrip(first, count, true);
+			}
 		}
+	}
+
+	// a black strip over one 16:9 side of a full-width picture drawn as a polygon strip: its vertices on
+	// that 4:3 border, top to bottom, each paired with a copy moved to the frame's edge
+	void sideStrip(u32 first, u32 count, bool right)
+	{
+		float edge = r.verts[first].x;
+		for (u32 i = 1; i < count; i++)
+			edge = right ? std::max(edge, r.verts[first + i].x) : std::min(edge, r.verts[first + i].x);
+		std::vector<Vertex> col;
+		for (u32 i = 0; i < count; i++)
+			if (std::fabs(r.verts[first + i].x - edge) < 0.6f)
+				col.push_back(r.verts[first + i]);
+		std::sort(col.begin(), col.end(), [](const Vertex& a, const Vertex& b) { return a.y < b.y; });
+		col.erase(std::unique(col.begin(), col.end(), [](const Vertex& a, const Vertex& b) { return std::fabs(a.y - b.y) < 0.01f; }), col.end());
+		if (col.size() < 2)
+			return;
+		const float outer = right ? 320.f + 320.f * vnba_fullwidth_widen + 1.f : 320.f - 320.f * vnba_fullwidth_widen - 1.f;
+		const u32 start = r.verts.size();
+		for (Vertex v : col) {	// black: pictures (story scenes) have detailed edges that would streak
+			memset(v.col, 0, 3); v.col[3] = 255;
+			memset(v.spc, 0, 4);
+			Vertex o = v;
+			o.x = outer;
+			r.verts.push_back(o);
+			r.verts.push_back(v);
+		}
+		// the current (empty) parameter becomes the strip; a copy of it goes on as the next one
+		const PolyParam next = *pp();
+		PolyParam& s = *pp();
+		s.first = start;
+		s.count = r.verts.size() - start;
+		s.pcw.Texture = 0;
+		s.pcw.Offset = 0;
+		s.isp.Texture = 0;
+		s.isp.Offset = 0;
+		s.texture = nullptr;
+		ppList->push_back(next);
+		cur = ppList->size() - 1;
+		pp()->first = r.verts.size();
+		pp()->count = 0;
 	}
 
 	void polyVertex(const Ta_Dma *d)
@@ -561,6 +646,10 @@ private:
 					memcpy(quad, cv, sizeof(quad));
 			}
 		}
+		// wide view: plain full-width sprite layers (bands, veils) are widened too
+		const float edgeOuter = 0.f;
+		if (vnba_fullwidth_widen != 1.f && !pp()->pcw.Texture && fullWidthLayer(cv, 4))
+			widenFullWidth(cv, 4);
 		updateZ(cv[0].z);
 
 		PolyParam copy = *pp();
@@ -569,18 +658,18 @@ private:
 		pp()->first = r.verts.size();
 		pp()->count = 0;
 		if (edges & 1)
-			edgeStrip(quad, false);
+			edgeStrip(quad, false, edgeOuter);
 		if (edges & 2)
-			edgeStrip(quad, true);
+			edgeStrip(quad, true, edgeOuter);
 	}
 	// a sprite covering [0, left edge] (or [right edge, 640]) of the squeezed quad, textured
 	// with the quad's edge texel column
-	void edgeStrip(const Vertex *quad, bool right)
+	void edgeStrip(const Vertex *quad, bool right, float beyond = 0.f)
 	{
 		float edge = quad[0].x;
 		for (int i = 1; i < 4; i++)
 			edge = right ? std::max(edge, quad[i].x) : std::min(edge, quad[i].x);
-		const float outer = right ? 640.f : 0.f;
+		const float outer = right ? 640.f + beyond : -beyond;	// beyond: past the 640 pixels (wide view)
 		if (right ? edge >= outer : edge <= outer)
 			return;
 		size_t first = r.verts.size();
@@ -933,3 +1022,4 @@ void taParse(TA_context *ctx, const TextureGetter& getTexture)
 }
 
 } // namespace vnba
+
