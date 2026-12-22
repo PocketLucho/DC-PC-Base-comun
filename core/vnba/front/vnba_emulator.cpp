@@ -35,6 +35,7 @@
 #include "audio/audiostream.h"
 #include "vnba_front.h"
 #include "vnba_loader.h"
+#include "vnba/game/vnba_game.h"
 #include <algorithm>
 #include <cstring>
 
@@ -57,6 +58,13 @@ void setPlatform(int platform)
 		settings.platform.aram_size = 8_MB;
 		settings.platform.bios_size = 2_MB;
 		settings.platform.flash_size = 32_KB;	// battery-backed RAM
+	}
+	else if (platform == DC_PLATFORM_ATOMISWAVE) {
+		settings.platform.ram_size = 16_MB;
+		settings.platform.vram_size = 8_MB;
+		settings.platform.aram_size = 2_MB;
+		settings.platform.bios_size = 128_KB;	// flash: boot code + board settings
+		settings.platform.flash_size = 128_KB;	// SRAM
 	}
 	else {
 		// before a game is loaded (as Flycast starts: a Dreamcast)
@@ -123,7 +131,7 @@ void Emulator::loadGame(const char *path, LoadProgress *)
 	try {
 		settings.content.path = path != nullptr ? path : "";
 		settings.content.fileName = fileNameOf(settings.content.path);
-		setPlatform(DC_PLATFORM_NAOMI);
+		setPlatform(vnba::game::profile().board == vnba::game::Board::Atomiswave ? DC_PLATFORM_ATOMISWAVE : DC_PLATFORM_NAOMI);
 		mem_map_default();
 		dc_reset(true);
 		vnba::loader::load(settings.content.path, vnba::front::dataDir());

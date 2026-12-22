@@ -55,9 +55,15 @@ Optional trailing fields:
   `lib<id>_game.so`), boot snapshot and save-state slot; the builder generates every title whose ROM
   zip is present.
 * `board` / `boardKey`: the ROM board. `M2` (plain), `M2Crypt` (315-5881 decryption of PIO reads,
-  `core/vnba/naomi/vnba_5881.cpp`) or `M1` (the M1 decompressor on DMA, as MAME's naomim1).
+  `core/vnba/naomi/vnba_5881.cpp`), `M1` (the M1 decompressor on DMA, as MAME's naomim1) or
+  `Atomiswave` (Sammy's board, `core/vnba/naomi/vnba_atomiswave.cpp`: 16 MB of RAM, a 128 KB flash
+  BIOS whose upper half keeps the board settings (`.nvmem2`), the encrypted cartridge (8-bit key),
+  two Sega controllers on Maple buses A/B instead of the JVS I/O board, coins at 0x00600280).
   ROM files can be loaded word-interleaved (`RomLoad::InterleavedWord`) or copied from another
   offset (`RomLoad::Copy`).
+* `codeSegment` / `fpscrDefault`: the segment the game's code runs in (Dolphin Blue: P1,
+  0x80000000) and its FPSCR (Dolphin Blue: RM=0, 0x00040000); the generator emits each block for
+  that segment and decodes with that FPSCR (defaults: P0 and 0x00040001).
 * `rttToVram`: write each render to texture back to VRAM in the format the game asked for (GL,
   Vulkan and D3D11). Needed when the game reads it back as a texture through a path the GPU cache
   misses (Virtua Tennis' attract blur with threaded rendering).
@@ -68,7 +74,7 @@ rendering for tests.
 
 Games so far: Virtua NBA (`vnba/` in its repository), The House of the Dead 2 (`hotd2/`, light
 guns, its own BIOS, no ROM header) and Virtua Tennis 1 + 2 (`vt/`, two titles, M2 encrypted and M1
-boards). Online play is offered only for games without light guns (the
+boards) and Dolphin Blue (`dblue/`, Atomiswave). Online play is offered only for games without light guns (the
 gun positions are not exchanged yet).
 
 ## Rendering

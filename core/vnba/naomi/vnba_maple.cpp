@@ -22,6 +22,7 @@
 // Save states: same layout as Flycast's (maple_cfg.cpp writes the list, this module the MIE),
 // except that the unused Dreamcast controllers and memory cards Flycast puts on buses B and C
 // are not saved any more (they are skipped when an older state is loaded).
+#include "vnba_atomiswave.h"
 #include "types.h"
 #include "hw/maple/maple_if.h"
 #include "hw/maple/maple_cfg.h"
@@ -925,8 +926,9 @@ void doDma()
 				return;
 			}
 			const u32 head = swap ? SWAP32(frame[0]) : frame[0];
-			auto *dev = busDevice(bus);
-			if (dev != nullptr)
+			const bool aw = settings.platform.isAtomiswave();	// controllers on buses A and B
+			auto *dev = aw ? nullptr : busDevice(bus);
+			if (dev != nullptr || (aw && bus < 2))
 			{
 				static u32 inBuf[256];
 				const u32 *data = frame;
@@ -937,7 +939,7 @@ void doDma()
 					data = inBuf;
 				}
 				u32 outBuf[256];
-				const u32 outLen = dev->RawDma(data, words * 4, outBuf);
+				const u32 outLen = aw ? (u32)vnba::aw::controllerDma(bus, data, words * 4, outBuf) : dev->RawDma(data, words * 4, outBuf);
 				bytesIn += words * 4 + 3;	// start, parity and stop
 				bytesOut += outLen + 3;
 				if (swap)

@@ -35,7 +35,7 @@ enum class Widescreen { Off, Cull, Stretch };
 
 // the ROM board: a plain "M2" board (the default), an M2 with the 315-5881 decryption chip (key)
 // or an M1 board (compressed and encrypted DMA, key)
-enum class Board { M2, M2Crypt, M1 };
+enum class Board { M2, M2Crypt, M1, Atomiswave };
 
 // a game setting of its own, shown in Settings > Game (stored in vnba.ini as game_<key>);
 // the game's code reads it with option(index)
@@ -121,9 +121,18 @@ struct Profile
 	// the game reads its renders to texture back from video memory (Flycast's "copy rendered
 	// textures to VRAM"): each one is rendered at the native size and written into VRAM
 	bool rttToVram;
+
+	// ---- code (optional) ----
+	// the address segment the game's code runs in (0 = P0, 0x80000000 = P1...): blocks are keyed by
+	// their full address, so the generator emits each one for the segment that is executed
+	uint32_t codeSegment;
+	// the FPSCR the game runs with (0 = PR=0 SZ=0 RM=1 DN=1, 0x00040001); the generator decodes
+	// with it and with its SZ=1 variant
+	uint32_t fpscrDefault;
 };
 
 const Profile& profile();
+inline uint32_t gameFpscr() { return profile().fpscrDefault ? profile().fpscrDefault : 0x00040001u; }
 
 // the title being played, for games with several (0 otherwise): set by the program at start
 int titleIndex();

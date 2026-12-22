@@ -18,6 +18,7 @@
 #include "hw/naomi/naomi.h"
 #include "hw/pvr/pvr_mem.h"
 #include "hw/mem/addrspace.h"
+#include "vnba/naomi/vnba_atomiswave.h"
 
 namespace {
 
@@ -28,8 +29,10 @@ T DYNACALL readArea0(u32 paddr)
 	vnba_mmio('R', paddr, sz);
 	const u32 addr = paddr & 0x01ffffff;
 	switch (addr >> 21) {
-	case 0:	// BIOS
-		return Mirror ? 0 : (T)nvmem::readBios(addr, sz);
+	case 0:	// BIOS (Atomiswave: 128 KB of flash)
+		if (Mirror || addr >= settings.platform.bios_size)
+			return 0;
+		return (T)nvmem::readBios(addr, sz);
 	case 1:	// flash / SRAM
 		if (addr < 0x00200000 + settings.platform.flash_size)
 			return Mirror ? 0 : (T)nvmem::readFlash(addr, sz);
@@ -43,6 +46,8 @@ T DYNACALL readArea0(u32 paddr)
 			return sz == 4 ? (T)pvr_ReadReg(paddr) : 0;	// 32-bit registers only
 		break;
 	case 3:
+		if (addr <= 0x006007FF && settings.platform.isAtomiswave())
+			return (T)vnba::aw::ioRead(addr, sz);	// coins, Maple devices, outputs
 		if (addr >= 0x00700000 && addr <= 0x00707FFF)
 			return aica::readAicaReg<T>(addr);
 		if (addr >= 0x00710000 && addr <= 0x0071000B)
@@ -50,8 +55,8 @@ T DYNACALL readArea0(u32 paddr)
 		break;
 	case 4: case 5: case 6: case 7:	// sound RAM (8 MB window, 8 MB on NAOMI)
 		return ReadMemArr<T>(&aica::aica_ram[0], addr & ARAM_MASK);
-	default:	// G2 external devices
-		return (T)g2ext_readMem(addr, sz);
+	default:	// G2 external devices (nothing on an Atomiswave)
+		return settings.platform.isAtomiswave() ? 0 : (T)g2ext_readMem(addr, sz);
 	}
 	DEBUG_LOG(MEMORY, "area 0: read%d from unassigned %08x", sz * 8, addr);
 	return 0;
@@ -64,7 +69,9 @@ void DYNACALL writeArea0(u32 paddr, T data)
 	vnba_mmio('W', paddr, sz);
 	const u32 addr = paddr & 0x01ffffff;
 	switch (addr >> 21) {
-	case 0:	// BIOS: read only
+	case 0:	// BIOS: read only (Atomiswave: a flash, its upper half can be programmed)
+		if (!Mirror && settings.platform.isAtomiswave() && addr < settings.platform.bios_size)
+			nvmem::writeAWBios(addr, data, sz);
 		return;
 	case 1:
 		if (!Mirror && addr < 0x00200000 + settings.platform.flash_size) {
@@ -78,6 +85,7 @@ void DYNACALL writeArea0(u32 paddr, T data)
 		if (addr >= 0x005F8000 && addr <= 0x005F9FFF && sz == 4) { pvr_WriteReg(paddr, data); return; }
 		break;
 	case 3:
+		if (addr <= 0x006007FF && settings.platform.isAtomiswave()) { vnba::aw::ioWrite(addr, data, sz); return; }
 		if (addr >= 0x00700000 && addr <= 0x00707FFF) { aica::writeAicaReg(addr, data); return; }
 		if (addr >= 0x00710000 && addr <= 0x0071000B) { aica::writeRtcReg(addr, data); return; }
 		break;
@@ -85,7 +93,8 @@ void DYNACALL writeArea0(u32 paddr, T data)
 		WriteMemArr(&aica::aica_ram[0], addr & ARAM_MASK, data);
 		return;
 	default:
-		g2ext_writeMem(addr, data, sz);
+		if (!settings.platform.isAtomiswave())
+			g2ext_writeMem(addr, data, sz);
 		return;
 	}
 	DEBUG_LOG(MEMORY, "area 0: write%d to unassigned %08x = %x", sz * 8, addr, (u32)data);

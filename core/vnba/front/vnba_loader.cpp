@@ -219,7 +219,7 @@ bool loadBios(const std::vector<Zip *>& zips, int region)
 		if (zip->read(*e, bios, game().biosSize) == 0)
 			continue;
 		NOTICE_LOG(NAOMI, "VNBA: BIOS %s", b.name);
-		if (region == -1)
+		if (region == -1 && b.region >= 0)	// (a BIOS without region, Atomiswave: the setting stays)
 			config::Region.override(b.region);
 		return true;
 	}

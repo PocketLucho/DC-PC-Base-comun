@@ -408,6 +408,9 @@ std::string emitBlock(const BlockInfo& info, u32 fpu, const std::string& name)
 	return s;
 }
 
+// an address in the segment the game's code runs from (P0 by default)
+static u32 seg(u32 a) { return (a & 0x1FFFFFFF) | vnba::game::profile().codeSegment; }
+
 // trial analysis of what a pointer target reaches: data taken for code almost always contains
 // an undefined instruction
 bool plausibleCode(u32 start, const std::set<u32>& known)
@@ -424,15 +427,15 @@ bool plausibleCode(u32 start, const std::set<u32>& known)
 		if (--budget < 0)
 			return true;
 		BlockInfo b;
-		if (!analyze(pc, 0x00040001, b))
+		if (!analyze(pc, vnba::game::gameFpscr(), b))
 			return false;
 		for (u32 a = pc; a < pc + b.size; a += 2)
 			if (strcmp(OpDesc[IReadMem16(a)]->diss, "missing") == 0)
 				return false;
 		const u32 ret = b.end == BlockEnd::StaticCall || b.end == BlockEnd::DynamicCall ? b.pc + b.size : 0xFFFFFFFFu;
 		for (u32 n : { b.jump, b.next, ret })
-			if (inProgram(n) && local.insert(n & 0x1FFFFFFF).second)
-				work.push_back(n & 0x1FFFFFFF);
+			if (inProgram(n) && local.insert(seg(n)).second)
+				work.push_back(seg(n));
 	}
 	return true;
 }
@@ -462,7 +465,7 @@ public:
 		for (u32 a = kProgStart; a < kProgEnd; a += 4)
 		{
 			const u32 v = ReadMem32_nommu(a);
-			if (inProgram(v) && seen.count(v & 0x1FFFFFFF) == 0 && plausibleCode(v & 0x1FFFFFFF, seen)) {
+			if (inProgram(v) && seen.count(seg(v)) == 0 && plausibleCode(seg(v), seen)) {
 				const size_t before = seen.size();
 				push(v);
 				ptrSeeds += seen.size() - before;
@@ -563,14 +566,14 @@ public:
 	}
 
 private:
-	// PR=0 SZ=0 RM=1 (the game's default), and SZ=1 (64-bit fmov), also used by the game
-	static constexpr u32 kFpuConfigs[2] = { 0x00040001, 0x00140001 };
+	// the game's FPSCR (default PR=0 SZ=0 RM=1), and SZ=1 (64-bit fmov), also used by the game
+	const u32 kFpuConfigs[2] = { vnba::game::gameFpscr(), vnba::game::gameFpscr() | 0x00100000u };
 
 	void push(u32 a)
 	{
 		if (a == 0xFFFFFFFF || !inProgram(a))
 			return;
-		a &= 0x1FFFFFFF;	// the game runs from the P0 addresses
+		a = seg(a);	// the segment the game runs from (P0 by default)
 		if (seen.insert(a).second)
 			work.push_back(a);
 	}

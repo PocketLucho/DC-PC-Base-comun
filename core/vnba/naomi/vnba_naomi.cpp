@@ -25,6 +25,7 @@
 //
 // Save states keep Flycast's layout (naomi_Serialize and the M2 cartridge part of
 // naomi_cart_serialize).
+#include "vnba_atomiswave.h"
 #include "types.h"
 #include "vnba_x76f100.h"
 #include "hw/naomi/naomi.h"
@@ -327,7 +328,8 @@ int dmaStep(int, int, int, void *)
 			dst += piece;
 			continue;
 		}
-		const u8 *src = board.dmaPtr(piece);
+		const bool aw = boardType() == Board::Atomiswave;	// decrypted, 32 bytes at a time
+		const u8 *src = aw ? vnba::aw::cartDmaPtr(piece) : board.dmaPtr(piece);
 		if (piece == 0) {
 			INFO_LOG(NAOMI, "VNBA: cartridge DMA past the end of the ROM");
 			for (u32 i = 0; i < len; i += 8, dst += 8)
@@ -335,7 +337,10 @@ int dmaStep(int, int, int, void *)
 			break;
 		}
 		WriteMemBlock_nommu_ptr(dst, (u32 *)src, piece);
-		board.dmaOffset += piece;
+		if (aw)
+			vnba::aw::cartAdvance(piece);
+		else
+			board.dmaOffset += piece;
 		len -= piece;
 		dst += piece;
 	}
@@ -395,6 +400,10 @@ const u8 kIdChipImage[0x84] = {
 // naomi_cart_serialize / naomi_cart_deserialize: the cartridge part (M1: its stream first)
 void serializeCart(Serializer& ser)
 {
+	if (boardType() == Board::Atomiswave) {
+		vnba::aw::serialize(ser);
+		return;
+	}
 	if (boardType() == Board::M1)
 		m1.serialize(ser);
 	ser << board.cryptRam;
@@ -406,6 +415,10 @@ void serializeCart(Serializer& ser)
 
 void deserializeCart(Deserializer& deser)
 {
+	if (boardType() == Board::Atomiswave) {
+		vnba::aw::deserialize(deser);
+		return;
+	}
 	if (boardType() == Board::M1) {
 		m1.deserialize(deser);
 		board.bind();
@@ -465,6 +478,8 @@ u32 ReadMem_naomi(u32 address, u32 size)
 {
 	if (!haveCartridge())
 		return 0xffff;
+	if (boardType() == Board::Atomiswave)
+		return vnba::aw::cartRead(address);
 	switch (address)
 	{
 	case NAOMI_COMM_CTRL_addr:
@@ -519,6 +534,10 @@ void WriteMem_naomi(u32 address, u32 data, u32 size)
 {
 	if (!haveCartridge())
 		return;
+	if (boardType() == Board::Atomiswave) {
+		vnba::aw::cartWrite(address, data);
+		return;
+	}
 	switch (address)
 	{
 	case NAOMI_COMM_CTRL_addr:
@@ -636,6 +655,7 @@ void naomi_reg_Reset(bool hard)
 		board.reset();
 		m1.reset();
 		cryptoReset();
+		vnba::aw::reset();
 		commCtrl = 0xC000;
 		printerStatus = 0xf;
 		mainBoardId.reset();
