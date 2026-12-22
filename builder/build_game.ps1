@@ -32,19 +32,35 @@ if ($todo.Count -eq 0) {
 }
 if (-not (Test-Path $exe)) { Fail "No se encuentra $exe" "$exe not found" }
 
-# 2. Compiler (llvm-mingw, free, ~180 MB, only once)
+# 2. Compiler (llvm-mingw, free, ~180 MB, only once). Kept in a short folder shared by every game of
+#    the base (%LOCALAPPDATA%\NaomiRecomp\tools): its files have long paths, and unpacking it inside a
+#    deep folder failed on Windows (MAX_PATH). An older copy next to the builder is still used.
 $tcBin = Join-Path $toolsDir "$tcName\bin"
+if (-not (Test-Path (Join-Path $tcBin 'x86_64-w64-mingw32-clang++.exe'))) {
+	$shared = if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'NaomiRecomp\tools' } else { $toolsDir }
+	$toolsDir = $shared
+	$tcBin = Join-Path $toolsDir "$tcName\bin"
+}
 if (-not (Test-Path (Join-Path $tcBin 'x86_64-w64-mingw32-clang++.exe'))) {
 	Say "Descargando el compilador llvm-mingw (180 MB, sólo la primera vez)..." "Downloading the llvm-mingw compiler (180 MB, first time only)..."
 	New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
 	$zip = Join-Path $toolsDir "$tcName.zip"
-	Invoke-WebRequest -Uri $tcUrl -OutFile $zip -UseBasicParsing
+	try { Invoke-WebRequest -Uri $tcUrl -OutFile $zip -UseBasicParsing }
+	catch { Fail "No se pudo descargar el compilador: $($_.Exception.Message)" "The compiler could not be downloaded: $($_.Exception.Message)" }
 	$hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
 	if ($hash -ne $tcSha256) { Remove-Item $zip; Fail "El archivo descargado no es correcto (SHA-256)." "Downloaded file is corrupt (SHA-256 mismatch)." }
-	Say "Descomprimiendo..." "Extracting..."
+	Say "Descomprimiendo en $toolsDir ..." "Extracting to $toolsDir ..."
+	$tcDir = Join-Path $toolsDir $tcName
 	$tar = Get-Command tar.exe -ErrorAction SilentlyContinue
-	if ($tar) { & tar.exe -xf $zip -C $toolsDir } else { Expand-Archive -Path $zip -DestinationPath $toolsDir -Force }
-	Remove-Item $zip
+	if ($tar) { try { & tar.exe -xf $zip -C $toolsDir } catch { } }
+	if (-not (Test-Path (Join-Path $tcBin 'x86_64-w64-mingw32-clang++.exe'))) {	# no tar, or it failed: PowerShell
+		if (Test-Path $tcDir) { Remove-Item -Recurse -Force $tcDir }
+		try { Expand-Archive -Path $zip -DestinationPath $toolsDir -Force } catch { }
+	}
+	Remove-Item $zip -ErrorAction SilentlyContinue
+	if (-not (Test-Path (Join-Path $tcBin 'x86_64-w64-mingw32-clang++.exe'))) {
+		Fail "No se pudo descomprimir el compilador en $toolsDir. Prueba a mover la carpeta del juego a una ruta corta (por ejemplo C:\Juegos)." "The compiler could not be extracted to $toolsDir. Try moving the game folder to a short path (for example C:\Games)."
+	}
 }
 $env:PATH = "$tcBin;$env:PATH"
 
