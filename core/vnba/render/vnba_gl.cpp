@@ -523,7 +523,8 @@ class VnbaGLRenderer final : public Renderer
 	GLuint nodeBuf = 0, counterBuf = 0, headTex = 0, palTex = 0, fbTex = 0;
 	int abufW = 0, abufH = 0;
 	u32 maxNodes = 0;
-	Target main, rtt;
+	Target main, rtt, rttRead;
+	std::vector<u32> rttPixels;	// render to texture read back (config::RenderToTextureBuffer)
 	const u32 debugSkipFirst = getenv("VNBA_SKIP_FIRST") ? (u32)atoi(getenv("VNBA_SKIP_FIRST")) : ~0u;
 	float maxAnisotropy = 1.f;
 	vnba::TextureCache cache;
@@ -1092,6 +1093,7 @@ public:
 		cache.clear();
 		main.release();
 		rtt.release();
+		rttRead.release();
 		GLuint progs[] = { progOpaque, progTrans, progTransFast, progResolve, progColor, progModvol, progCopy, progTrModvol };
 		for (GLuint p : progs) if (p) glDeleteProgram(p);
 		GLuint bufs[] = { vbo, ibo, mvVbo, nodeBuf, counterBuf };
@@ -1177,7 +1179,17 @@ public:
 		glClipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE);
 		glDisable(GL_DEPTH_CLAMP);
 
-		if (isRtt) {
+		if (isRtt && config::RenderToTextureBuffer) {
+			// the game reads its render to texture back: the picture goes into VRAM
+			rttRead.ensure(w, h);
+			resolve(t.color, rttRead.fbo, w, h, false);
+			rttPixels.resize((size_t)w * h);
+			glBindFramebuffer(GL_FRAMEBUFFER, rttRead.fbo);
+			glPixelStorei(GL_PACK_ALIGNMENT, 1);
+			glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rttPixels.data());
+			vnba::writeRenderToVram(*ctx, rttPixels.data(), w, h);
+		}
+		else if (isRtt) {
 			// the picture stays on the GPU as the texture at the destination address
 			Target tmp;
 			tmp.ensure(w, h);

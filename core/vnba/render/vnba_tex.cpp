@@ -14,6 +14,7 @@
 
 #include "vnba_tex.h"
 #include "hw/pvr/pvr_mem.h"
+#include "hw/pvr/ta_ctx.h"
 #include "hw/pvr/pvr_regs.h"
 #include "hw/pvr/Renderer_if.h"
 #include "cfg/option.h"
@@ -473,6 +474,40 @@ void decodePalette(u32 *out)
 	for (int i = 0; i < 1024; i++) {
 		const u32 w = PALETTE_RAM[i];
 		out[i] = mode == 0 ? from1555(w) : mode == 1 ? from565(w) : mode == 2 ? from4444(w) : from8888(w);
+	}
+}
+
+} // namespace vnba
+
+namespace vnba {
+
+void writeRenderToVram(const rend_context& ctx, const u32 *rgba, int width, int height)
+{
+	const u32 addr = ctx.fb_W_SOF1 & VRAM_MASK;
+	u32 stride = ctx.fb_W_LINESTRIDE * 8;
+	if (stride == 0)
+		stride = width * 2;
+	const int x0 = std::max(0, ctx.fbClip.origin.x), y0 = std::max(0, ctx.fbClip.origin.y);
+	const int x1 = std::min(width, ctx.fbClip.origin.x + ctx.fbClip.size.x);
+	const int y1 = std::min(height, ctx.fbClip.origin.y + ctx.fbClip.size.y);
+	const u32 mode = ctx.fb_W_CTRL.fb_packmode;
+	const u32 kval = (ctx.fb_W_CTRL.fb_kval & 0x80) << 8;
+	const u32 threshold = ctx.fb_W_CTRL.fb_alpha_threshold;
+	for (int y = y0; y < y1; y++) {
+		const u8 *p = (const u8 *)&rgba[(size_t)y * width];
+		for (int x = x0; x < x1; x++) {
+			const u32 r = p[x * 4], g = p[x * 4 + 1], b = p[x * 4 + 2], a = p[x * 4 + 3];
+			u16 v;
+			switch (mode) {
+			case 1: v = (u16)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)); break;	// 565
+			case 2: v = (u16)(((a >> 4) << 12) | ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4)); break;	// 4444
+			case 3: v = (u16)(((a >= threshold) << 15) | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)); break;	// 1555
+			default: v = (u16)(kval | ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)); break;	// 0555 + K
+			}
+			const u32 o = (addr + y * stride + x * 2) & VRAM_MASK;
+			vram[o] = (u8)v;
+			vram[(o + 1) & VRAM_MASK] = (u8)(v >> 8);
+		}
 	}
 }
 

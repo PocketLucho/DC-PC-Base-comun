@@ -51,6 +51,7 @@ target_sources(vnba_runtime_objs PRIVATE
 	${CORE}/vnba/board/vnba_nvmem.cpp
 	${CORE}/vnba/board/vnba_tmu.cpp
 	${CORE}/vnba/naomi/vnba_naomi.cpp
+	${CORE}/vnba/naomi/vnba_5881.cpp
 	${CORE}/vnba/naomi/vnba_maple.cpp
 	${CORE}/vnba/sound/vnba_aica.cpp			# sound
 	${CORE}/vnba/sound/vnba_aica_channels.cpp

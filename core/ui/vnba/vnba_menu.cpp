@@ -427,6 +427,8 @@ void key(int k)
 			else host->quit();
 		}
 		else if (k == VNK_BACK) launchSel = items - 1;
+		else if ((k == VNK_LEFT || k == VNK_RIGHT || k == VNK_PREV || k == VNK_NEXT) && vnba::game::profile().titleCount > 1)
+			host->switchTitle(k == VNK_LEFT || k == VNK_PREV ? -1 : 1);	// another game of this program
 		return;
 	}
 	Row r[16]; int n = rows(page, r);
@@ -632,6 +634,12 @@ void drawLauncher(double t)
 	if (g.menuEmblem == 1)
 		ball(x + nw + 58 * S, 176 * S + 42 * S, 36 * S, 1);
 	rrect_h(x, 272 * S, 520 * S, 4 * S, 2 * S, kOrange, 1, kGold, 0.0f);
+	if (g.titleCount > 1) {	// several games: which one, and how to change it
+		char which[160];
+		snprintf(which, sizeof(which), "%s%s%d / %d  ·  %s", g.titleSubtitle ? g.titleSubtitle : "", g.titleSubtitle ? "   ·   " : "",
+				vnba::game::titleIndex() + 1, g.titleCount, T("< > cambia de juego", "< > changes the game"));
+		text(F_BODY, (int)(22 * S), x, 282 * S, which, kHolo, 0.9f, 0, 0);
+	}
 	const char *items4[4] = { T("Iniciar partida", "Start game"), T("Juego en red", "Online play"), T("Ajustes", "Settings"), T("Salir", "Quit") };
 	const char *items3[3] = { items4[0], items4[2], items4[3] };
 	const int nItems = host->netAvailable() ? 4 : 3;

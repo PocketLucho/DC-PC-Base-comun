@@ -24,9 +24,10 @@ in_terminal() {	# open a terminal window running the given script
 	return 1
 }
 
-if [ ! -f lib@GAME_ID@_game.so ]; then
+have_module() { compgen -G 'lib*_game.so' >/dev/null; }	# (games with several titles: any of them)
+if ! have_module; then
 	if [ -t 1 ]; then exec ./build_game.sh; fi
-	in_terminal ./build_game.sh && [ -f lib@GAME_ID@_game.so ] || {
+	in_terminal ./build_game.sh && have_module || {
 		message "@GAME_TITLE@" "Falta lib@GAME_ID@_game.so: ejecuta build_game.sh una vez (Modo Escritorio, en una terminal).
 
 lib@GAME_ID@_game.so is missing: run build_game.sh once (Desktop Mode, in a terminal)."

@@ -1,6 +1,8 @@
 ﻿# @GAME_TITLE@ : builder
-# Generates the recompiled game code from YOUR ROM and compiles it into @GAME_ID@_game.dll.
-# Genera el código recompilado del juego a partir de TU ROM y lo compila en @GAME_ID@_game.dll.
+# Generates the recompiled game code from YOUR ROM and compiles it into <id>_game.dll (one per game
+# of this program whose ROM is in 'roms': @GAME_ID@_game.dll for a single game).
+# Genera el código recompilado del juego a partir de TU ROM y lo compila en <id>_game.dll (uno por
+# cada juego de este programa cuya ROM esté en 'roms').
 #
 # Nothing derived from the game is distributed: this runs on your PC with your own files.
 # No se distribuye nada derivado del juego: todo se hace en tu PC con tus propios archivos.
@@ -22,9 +24,10 @@ function Fail($es, $en) { Write-Host ""; Write-Host "ERROR: $es" -ForegroundColo
 
 Say '@GAME_TITLE@: construcción del código del juego' '@GAME_TITLE@: building the game code'
 
-# 1. ROM
-$rom = @((Join-Path $root 'roms\@GAME_ROM_ZIP@'), (Join-Path $root '@GAME_ROM_ZIP@')) | Where-Object { Test-Path $_ } | Select-Object -First 1
-if (-not $rom) {
+# 1. ROMs: the games of this program whose ROM is there (id:romzip)
+$titles = @('@GAME_TITLES@' -split ' ' | Where-Object { $_ } | ForEach-Object { $p = $_ -split ':'; [pscustomobject]@{ Id = $p[0]; Zip = $p[1] } })
+$todo = @($titles | Where-Object { (Test-Path (Join-Path $root "roms\$($_.Zip)")) -or (Test-Path (Join-Path $root $_.Zip)) })
+if ($todo.Count -eq 0) {
 	Fail "No se encuentra roms\@GAME_ROM_ZIP@. Copia tu romset en la carpeta 'roms'." "roms\@GAME_ROM_ZIP@ not found. Copy your romset to the 'roms' folder."
 }
 if (-not (Test-Path $exe)) { Fail "No se encuentra $exe" "$exe not found" }
@@ -45,31 +48,37 @@ if (-not (Test-Path (Join-Path $tcBin 'x86_64-w64-mingw32-clang++.exe'))) {
 }
 $env:PATH = "$tcBin;$env:PATH"
 
+foreach ($t in $todo) {
+$id = $t.Id
+$seeds = if (Test-Path (Join-Path $builder "seeds_$id.txt")) { "builder\seeds_$id.txt" } else { 'builder\seeds.txt' }
+
 # 3. Generate C++ from the ROM (runs the game up to its entry point and decodes its code)
-Say "Generando el código C++ a partir de tu ROM (la primera vez arranca la BIOS: unos minutos)..." "Generating C++ code from your ROM (the first time it boots the BIOS: a few minutes)..."
+Say "${id}: generando el código C++ a partir de tu ROM (la primera vez arranca la BIOS: unos minutos)..." "${id}: generating C++ code from your ROM (the first time it boots the BIOS: a few minutes)..."
 if (Test-Path $genDir) { Remove-Item -Recurse -Force $genDir }
 New-Item -ItemType Directory -Force -Path $genDir | Out-Null
 $env:VNBA_AOT = '1'
+$env:VNBA_TITLE = $id
 # relative to the game folder (the executable runs there): avoids problems with non-ASCII paths
 $env:VNBA_GENERATE = 'builder\gen'
-$env:VNBA_AOT_STATIC = 'builder\seeds.txt'
+$env:VNBA_AOT_STATIC = $seeds
 $p = Start-Process -FilePath $exe -WorkingDirectory $root -PassThru -Wait
-Remove-Item Env:VNBA_AOT, Env:VNBA_GENERATE, Env:VNBA_AOT_STATIC
+Remove-Item Env:VNBA_AOT, Env:VNBA_GENERATE, Env:VNBA_AOT_STATIC, Env:VNBA_TITLE
 if (-not (Test-Path (Join-Path $genDir 'aot_gen_table.cpp'))) {
 	Fail "La generación ha fallado (código $($p.ExitCode)). La primera vez hace falta la BIOS @GAME_BIOS_ZIP@ en la carpeta 'data'." "Generation failed (code $($p.ExitCode)). The first time, the BIOS @GAME_BIOS_ZIP@ is needed in the 'data' folder."
 }
 
 # 4. Compile
 $jobs = [Math]::Max(1, [int]$env:NUMBER_OF_PROCESSORS)
-Say "Compilando (puede tardar de 3 a 15 minutos, $jobs núcleos)..." "Compiling (3 to 15 minutes, $jobs cores)..."
+Say "${id}: compilando (puede tardar de 3 a 15 minutos, $jobs núcleos)..." "${id}: compiling (3 to 15 minutes, $jobs cores)..."
 if (Test-Path $objDir) { Remove-Item -Recurse -Force $objDir }
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 Push-Location $builder
 try {
-	& mingw32-make.exe "-j$jobs" --no-print-directory
+	& mingw32-make.exe "-j$jobs" --no-print-directory "OUT=../${id}_game.dll"
 	if ($LASTEXITCODE -ne 0) { Fail "Error de compilación." "Compilation error." }
 } finally { Pop-Location }
 
 # 5. Clean up the generated sources (they contain code derived from the game)
 Remove-Item -Recurse -Force $genDir, $objDir
+}
 Say "¡Listo! Ya puedes ejecutar @GAME_EXE@.exe" "Done! You can now run @GAME_EXE@.exe"

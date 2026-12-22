@@ -1,7 +1,9 @@
 #!/bin/bash
 # @GAME_TITLE@ : builder (Linux / SteamOS)
-# Generates the recompiled game code from YOUR ROM and compiles it into lib@GAME_ID@_game.so.
-# Genera el código recompilado del juego a partir de TU ROM y lo compila en lib@GAME_ID@_game.so.
+# Generates the recompiled game code from YOUR ROM and compiles it into lib<id>_game.so (one per
+# game of this program whose ROM is in 'roms': lib@GAME_ID@_game.so for a single game).
+# Genera el código recompilado del juego a partir de TU ROM y lo compila en lib<id>_game.so (uno por
+# cada juego de este programa cuya ROM esté en 'roms').
 #
 # Nothing has to be installed: if the system has no C++ compiler (SteamOS, for example) a portable
 # one (Zig, ~45 MB) is downloaded once into builder/tools. No root/sudo needed.
@@ -9,7 +11,7 @@
 # descarga una vez uno portátil (Zig, ~45 MB) en builder/tools. No hace falta root/sudo.
 #
 #   ./build_game.sh                 generate + compile
-#   ./build_game.sh --compile-only  compile the sources already in builder/gen (testing)
+#   ./build_game.sh --compile-only  compile the sources already in builder/gen (testing; first game)
 # Env: CXX=<compiler> forces a compiler; VNBA_USE_ZIG=1 forces the portable compiler.
 set -e
 cd "$(dirname "$(readlink -f "$0")")"
@@ -72,36 +74,52 @@ else get_zig
 fi
 works "${CXXCMD[@]}" || fail "El compilador no funciona: ${CXXCMD[*]}" "The compiler does not work: ${CXXCMD[*]}"
 
-# ---------------------------------------------------------------- generate
-if [ $COMPILE_ONLY = 0 ]; then
-	[ -f roms/@GAME_ROM_ZIP@ ] || [ -f @GAME_ROM_ZIP@ ] || fail "No se encuentra roms/@GAME_ROM_ZIP@. Copia tu romset en la carpeta 'roms'." \
-		"roms/@GAME_ROM_ZIP@ not found. Copy your romset to the 'roms' folder."
-	chmod +x @GAME_EXE@ 2>/dev/null || true
-	say "Generando el código C++ a partir de tu ROM (la primera vez arranca la BIOS: unos minutos)..." "Generating C++ code from your ROM (the first time it boots the BIOS: a few minutes)..."
-	rm -rf builder/gen builder/obj && mkdir -p builder/gen
-	VNBA_AOT=1 VNBA_GENERATE=builder/gen VNBA_AOT_STATIC=builder/seeds.txt ./@GAME_EXE@ || true
-	[ -f builder/gen/aot_gen_table.cpp ] || fail "La generación ha fallado. La primera vez hace falta la BIOS @GAME_BIOS_ZIP@ en la carpeta 'data'." \
-		"Generation failed. The first time, the BIOS @GAME_BIOS_ZIP@ is needed in the 'data' folder."
-fi
-[ -f builder/gen/aot_gen_table.cpp ] || fail "No hay código generado en builder/gen." "No generated code in builder/gen."
+# ---------------------------------------------------------------- the games
+TITLES=(@GAME_TITLES@)	# id:romzip
+build_title() {	# id romzip
+	local id="$1" zip="$2" seeds=builder/seeds.txt
+	[ -f "builder/seeds_$id.txt" ] && seeds="builder/seeds_$id.txt"
+	if [ $COMPILE_ONLY = 0 ]; then
+		chmod +x @GAME_EXE@ 2>/dev/null || true
+		say "$id: generando el código C++ a partir de tu ROM (la primera vez arranca la BIOS: unos minutos)..." "$id: generating C++ code from your ROM (the first time it boots the BIOS: a few minutes)..."
+		rm -rf builder/gen builder/obj && mkdir -p builder/gen
+		VNBA_TITLE="$id" VNBA_AOT=1 VNBA_GENERATE=builder/gen VNBA_AOT_STATIC="$seeds" ./@GAME_EXE@ || true
+		[ -f builder/gen/aot_gen_table.cpp ] || fail "La generación ha fallado. La primera vez hace falta la BIOS @GAME_BIOS_ZIP@ en la carpeta 'data'." \
+			"Generation failed. The first time, the BIOS @GAME_BIOS_ZIP@ is needed in the 'data' folder."
+	fi
+	[ -f builder/gen/aot_gen_table.cpp ] || fail "No hay código generado en builder/gen." "No generated code in builder/gen."
 
-# ---------------------------------------------------------------- compile (no make needed)
-JOBS=$(nproc 2>/dev/null || echo 4)
-say "Compilando con ${CXXCMD[0]##*/} ($JOBS núcleos, unos minutos)..." "Compiling with ${CXXCMD[0]##*/} ($JOBS cores, a few minutes)..."
-rm -rf builder/obj && mkdir -p builder/obj
-CXXFLAGS=(-std=c++17 -O2 -fPIC -fno-strict-aliasing -fvisibility=hidden -w -DNDEBUG
-	-Ibuilder/sdk/core -Ibuilder/sdk/core/deps -Ibuilder/sdk/core/deps/nowide/include)
-export VNBA_CC_CMD
-VNBA_CC_CMD=$(printf '%q ' "${CXXCMD[@]}" "${CXXFLAGS[@]}")
-SRCS=(builder/gen/aot_gen_*.cpp builder/sdk/core/hw/sh4/aot/aot_dll_shim.cpp)
-printf '%s\0' "${SRCS[@]}" | xargs -0 -n1 -P"$JOBS" bash -c '
-	o="builder/obj/$(basename "${1%.cpp}").o"
-	eval "$VNBA_CC_CMD -c \"\$1\" -o \"\$o\"" || { echo "FAILED: $1" >&2; exit 255; }
-	echo "  ok  $(basename "$1")"' _ \
-	|| fail "La compilación ha fallado (mira los mensajes de arriba)." "Compilation failed (see the messages above)."
-"${CXXCMD[@]}" "${LINKFLAGS[@]}" -o lib@GAME_ID@_game.so builder/obj/*.o -lm \
-	|| fail "El enlazado ha fallado." "Linking failed."
+	# compile (no make needed)
+	JOBS=$(nproc 2>/dev/null || echo 4)
+	say "$id: compilando con ${CXXCMD[0]##*/} ($JOBS núcleos, unos minutos)..." "$id: compiling with ${CXXCMD[0]##*/} ($JOBS cores, a few minutes)..."
+	rm -rf builder/obj && mkdir -p builder/obj
+	CXXFLAGS=(-std=c++17 -O2 -fPIC -fno-strict-aliasing -fvisibility=hidden -w -DNDEBUG
+		-Ibuilder/sdk/core -Ibuilder/sdk/core/deps -Ibuilder/sdk/core/deps/nowide/include)
+	export VNBA_CC_CMD
+	VNBA_CC_CMD=$(printf '%q ' "${CXXCMD[@]}" "${CXXFLAGS[@]}")
+	SRCS=(builder/gen/aot_gen_*.cpp builder/sdk/core/hw/sh4/aot/aot_dll_shim.cpp)
+	printf '%s\0' "${SRCS[@]}" | xargs -0 -n1 -P"$JOBS" bash -c '
+		o="builder/obj/$(basename "${1%.cpp}").o"
+		eval "$VNBA_CC_CMD -c \"\$1\" -o \"\$o\"" || { echo "FAILED: $1" >&2; exit 255; }
+		echo "  ok  $(basename "$1")"' _ \
+		|| fail "La compilación ha fallado (mira los mensajes de arriba)." "Compilation failed (see the messages above)."
+	"${CXXCMD[@]}" "${LINKFLAGS[@]}" -o "lib${id}_game.so" builder/obj/*.o -lm \
+		|| fail "El enlazado ha fallado." "Linking failed."
+	rm -rf builder/gen builder/obj	# generated sources contain code derived from the game
+}
+built=0
+for t in "${TITLES[@]}"; do
+	id="${t%%:*}"; zip="${t#*:}"
+	if [ $COMPILE_ONLY = 0 ] && [ ! -f "roms/$zip" ] && [ ! -f "$zip" ]; then
+		[ ${#TITLES[@]} -gt 1 ] && echo "   ($zip no está en 'roms': $id no se construye / not in 'roms': $id is skipped)"
+		continue
+	fi
+	build_title "$id" "$zip"
+	built=$((built + 1))
+	[ $COMPILE_ONLY = 1 ] && break
+done
+[ $built -gt 0 ] || fail "No se encuentra roms/@GAME_ROM_ZIP@. Copia tu romset en la carpeta 'roms'." \
+	"roms/@GAME_ROM_ZIP@ not found. Copy your romset to the 'roms' folder."
 
-rm -rf builder/gen builder/obj	# generated sources contain code derived from the game
 say "¡Listo! Ya puedes ejecutar ./@GAME_LAUNCHER@ (o ./@GAME_EXE@)" "Done! You can now run ./@GAME_LAUNCHER@ (or ./@GAME_EXE@)"
 pause_exit 0

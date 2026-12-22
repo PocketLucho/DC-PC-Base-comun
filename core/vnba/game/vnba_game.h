@@ -12,8 +12,12 @@ struct Sh4Context;
 
 namespace vnba::game {
 
-// one file of a MAME ROM set, at 'offset' in the cartridge image
-struct RomFile { const char *name; uint32_t offset, length, crc; };
+// how a ROM file goes into the cartridge image
+enum class RomLoad { Normal, InterleavedWord, Copy };
+// one file of a MAME ROM set, at 'offset' in the cartridge image. InterleavedWord: 16-bit words
+// every 4 bytes (two chips side by side, the second at offset + 2); Copy: no file, 'length' bytes
+// copied from 'source' in the image (after the files before it are loaded)
+struct RomFile { const char *name; uint32_t offset, length, crc; RomLoad load; uint32_t source; };
 struct RomSet { const char *name, *title; const RomFile *files; int count; };
 // a BIOS image for a region (config::Region: 0 Japan, 1 USA, 2 Export, 3 Korea); the first one
 // found is used
@@ -28,6 +32,10 @@ struct Cheat { const char *es, *en; uint32_t addr; uint32_t value; int size; boo
 struct Button { uint32_t naomiKey; const char *name; };
 
 enum class Widescreen { Off, Cull, Stretch };
+
+// the ROM board: a plain "M2" board (the default), an M2 with the 315-5881 decryption chip (key)
+// or an M1 board (compressed and encrypted DMA, key)
+enum class Board { M2, M2Crypt, M1 };
 
 // a game setting of its own, shown in Settings > Game (stored in vnba.ini as game_<key>);
 // the game's code reads it with option(index)
@@ -96,9 +104,30 @@ struct Profile
 	void (*eepromRead)(uint8_t *eeprom);
 	const Option *options;		// Settings > Game
 	int optionCount;
+
+	// ---- several games in one program (optional) ----
+	// Every title has its own Profile (names, cartridge, program, cheats...; the program, the
+	// releases and the builder are shared and come from the first one). titles[0..titleCount-1]
+	// lists them all in each of them; profile() returns titles[titleIndex()]. The launcher
+	// switches between them (the program starts again with the other title).
+	const Profile *const *titles;
+	int titleCount;
+	const char *titleSubtitle;	// launcher: a line under the title ("Sega / Hitmaker, 1999")
+
+	// ---- ROM board ----
+	Board board;
+	uint32_t boardKey;			// M2Crypt / M1: the cartridge's key
+
+	// the game reads its renders to texture back from video memory (Flycast's "copy rendered
+	// textures to VRAM"): each one is rendered at the native size and written into VRAM
+	bool rttToVram;
 };
 
 const Profile& profile();
+
+// the title being played, for games with several (0 otherwise): set by the program at start
+int titleIndex();
+void setTitleIndex(int index);
 
 // the current value of the game's option 'index' (set by the program from its settings)
 int option(int index);

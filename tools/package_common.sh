@@ -8,12 +8,14 @@ mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 . "$GAME_DIR/game.env"
 : "${GAME_ID:?}" "${GAME_TITLE:?}" "${GAME_EXE:?}" "${GAME_PKG:?}" "${GAME_ROM_ZIP:?}" "${GAME_BIOS_ZIP:?}"
 GAME_LAUNCHER="${GAME_LAUNCHER:-launcher.sh}"
+# games with several titles in one program: "id:romzip id:romzip ..." (one game: its id and ROM)
+GAME_TITLES="${GAME_TITLES:-$GAME_ID:$GAME_ROM_ZIP}"
 
 # fill <template> <output>: @GAME_*@ -> the game's names
 fill() {
 	sed -e "s|@GAME_ID@|$GAME_ID|g" -e "s|@GAME_TITLE@|$GAME_TITLE|g" -e "s|@GAME_EXE@|$GAME_EXE|g" \
 		-e "s|@GAME_ROM_ZIP@|$GAME_ROM_ZIP|g" -e "s|@GAME_BIOS_ZIP@|$GAME_BIOS_ZIP|g" \
-		-e "s|@GAME_LAUNCHER@|$GAME_LAUNCHER|g" "$1" > "$2"
+		-e "s|@GAME_LAUNCHER@|$GAME_LAUNCHER|g" -e "s|@GAME_TITLES@|$GAME_TITLES|g" "$1" > "$2"
 }
 
 # package folder: builder (seeds + the headers the game module is compiled with), docs, license,
@@ -22,7 +24,7 @@ start_package() {
 	PKG="$OUT/$GAME_PKG"
 	rm -rf "$PKG"
 	mkdir -p "$PKG/builder" "$PKG/roms" "$PKG/data"
-	cp "$GAME_DIR/seeds.txt" "$PKG/builder/seeds.txt"
+	cp "$GAME_DIR"/seeds*.txt "$PKG/builder/"	# seeds.txt, or seeds_<title>.txt per title
 	while read -r f; do
 		[ -n "$f" ] || continue
 		mkdir -p "$PKG/builder/sdk/$(dirname "$f")"

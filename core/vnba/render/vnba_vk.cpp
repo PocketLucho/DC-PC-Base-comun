@@ -133,6 +133,8 @@ class VnbaVkRenderer final : public Renderer
 	std::vector<Image *> texSlots;	// Texture::gpuId - 1
 	std::vector<u32> freeTexSlots;
 	Image dummy, palImg, heads, output;
+	Image rttRead;	// render to texture read back (config::RenderToTextureBuffer)
+	Buffer rttBuf;
 	u32 outW = 0, outH = 0;
 	Buffer nodeBuf, counterBuf;
 	int abufW = 0, abufH = 0;
@@ -1282,7 +1284,8 @@ public:
 		for (Image *im : texSlots)
 			if (im) { destroyImageNow(*im); delete im; }
 		texSlots.clear();
-		Image *imgs[] = { &dummy, &palImg, &heads, &output, &main.color, &main.depth, &rtt.color, &rtt.depth };
+		Image *imgs[] = { &dummy, &palImg, &heads, &output, &main.color, &main.depth, &rtt.color, &rtt.depth, &rttRead };
+		destroyBuffer(rttBuf);
 		for (Image *im : imgs) destroyImageNow(*im);
 		destroyBuffer(nodeBuf);
 		destroyBuffer(counterBuf);
@@ -1356,7 +1359,46 @@ public:
 		}
 		drawScene(t);
 
-		if (isRtt) {
+		if (isRtt && config::RenderToTextureBuffer) {
+			// the game reads its render to texture back: the picture goes into VRAM (waits for the GPU)
+			if (!rttRead.img || rttRead.w != (u32)w || rttRead.h != (u32)h) {
+				destroyImageLater(rttRead);
+				createImage(rttRead, w, h, 1, kColorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+			}
+			const VkDeviceSize bytes = (VkDeviceSize)w * h * 4;
+			if (rttBuf.size < bytes) {
+				destroyBufferLater(rttBuf);
+				VkBufferCreateInfo bi { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+				bi.size = bytes;
+				bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+				VmaAllocationCreateInfo ai {};
+				ai.usage = VMA_MEMORY_USAGE_AUTO;
+				ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+				VmaAllocationInfo info {};
+				if (vmaCreateBuffer(vma, &bi, &ai, &rttBuf.buf, &rttBuf.mem, &info) == VK_SUCCESS) {
+					rttBuf.map = (u8 *)info.pMappedData;
+					rttBuf.size = bytes;
+				}
+			}
+			resolve(t, rttRead, w, h);
+			if (rttBuf.map) {
+				transition(rttRead, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+				VkBufferImageCopy r {};
+				r.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+				r.imageExtent = { (u32)w, (u32)h, 1 };
+				VK.vkCmdCopyImageToBuffer(cmd(), rttRead.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, rttBuf.buf, 1, &r);
+				VkMemoryBarrier mb { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+				mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+				mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+				VK.vkCmdPipelineBarrier(cmd(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+				const int done = cur;
+				submit();
+				VK.vkWaitForFences(host->device, 1, &slots[done].fence, VK_TRUE, UINT64_MAX);
+				vmaInvalidateAllocation(vma, rttBuf.mem, 0, VK_WHOLE_SIZE);
+				vnba::writeRenderToVram(*ctx, (const u32 *)rttBuf.map, w, h);
+			}
+		}
+		else if (isRtt) {
 			// the picture stays on the GPU as the texture at the destination address
 			int pw, ph;
 			vnba::pvrFramebufferSize(*ctx, pw, ph);

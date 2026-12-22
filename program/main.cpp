@@ -190,6 +190,8 @@ static bool useD3D;	// graphics option "DirectX 11" (d3d_present.cpp, Windows)
 static bool useGL() { return !useVk && !useD3D; }
 // the graphics option: "opengl", "vulkan" or (Windows) "d3d11"
 static const char *gfxName(const std::string& g) { return g == "vulkan" ? "Vulkan" : g == "d3d11" ? "DirectX 11" : "OpenGL"; }
+static bool restartRequested;	// quit, then start the program again (another title)
+static char **programArgv;
 static bool gameLoaded, running;	// running = the game has been started from the launcher
 static std::string romPath;
 
@@ -607,6 +609,7 @@ static std::map<std::string, std::string> coreOptions()
 	std::map<std::string, std::string> o;
 	o["reicast_internal_resolution"] = kResOpt[std::clamp(cfg.geti("res", 2), 0, 7)];
 	o["reicast_widescreen_hack"] = cfg.getb("widescreen", true) ? "enabled" : "disabled";
+	o["reicast_enable_rttb"] = GAME.rttToVram && !getenv("VNBA_NO_RTTB") ? "enabled" : "disabled";	// (VNBA_NO_RTTB: testing)
 	o["reicast_alpha_sorting"] = cfg.getb("per_pixel", true) ? "per-pixel (accurate)" : "per-strip (fast)";
 	o["reicast_native_depth_interpolation"] = cfg.getb("native_depth", true) ? "enabled" : "disabled";
 	o["reicast_oit_layers"] = "64";
@@ -614,7 +617,6 @@ static std::map<std::string, std::string> coreOptions()
 	o["reicast_threaded_rendering"] = getenv("VNBA_SYNC_RENDER") ? "disabled" : "enabled";	// tests: deterministic frames
 	o["reicast_anisotropic_filtering"] = "4";
 	o["reicast_texture_filtering"] = cfg.getb("smooth_2d", false) ? "linear" : "default";	// "Smooth 2D images"
-	o["reicast_enable_rttb"] = "disabled";
 	o["reicast_enable_dsp"] = cfg.getb("dsp", true) ? "enabled" : "disabled";	// the sound chip's effects
 	return o;
 }
@@ -717,7 +719,11 @@ static void resetGame()
 	optionsChanged = true;
 	core.retro_reset();
 }
-static std::string statePath(int slot) { return saveDir + "/states/slot" + std::to_string(slot + 1) + ".state"; }
+// (games with several titles: each title its own slots)
+static std::string statePath(int slot)
+{
+	return saveDir + "/states/" + (GAME.titleCount > 1 ? std::string(GAME.id) + "_" : std::string()) + "slot" + std::to_string(slot + 1) + ".state";
+}
 static bool saveState(int slot)
 {
 	size_t n = core.retro_serialize_size();
@@ -1091,6 +1097,18 @@ public:
 		running = true; menuOpen = false;
 	}
 	void quit() override { cfg.save(); quitRequested = true; }
+	// games with several titles: the launcher's left / right picks another one; the program starts
+	// again with it (each title has its own ROM, game code and boot snapshot)
+	void switchTitle(int d) override
+	{
+		const int n = GAME.titleCount;
+		if (n <= 1) return;
+		const int next = (vnba::game::titleIndex() + d + n) % n;
+		cfg.set("title", std::string(GAME.titles[next]->id));
+		cfg.save();
+		restartRequested = true;
+		quitRequested = true;
+	}
 	void resume() override { menuOpen = false; }
 	double time() override { return SDL_GetTicks() / 1000.0; }
 } host;
@@ -1163,6 +1181,15 @@ int main(int argc, char **argv)
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
 	exeDir = findExeDir(argv[0]);
 	cfg.load(path("vnba.ini"));
+	programArgv = argv;
+	// games with several titles: VNBA_TITLE (builder) or the last one played
+	if (GAME.titleCount > 1) {
+		const char *t = getenv("VNBA_TITLE");
+		const std::string want = t ? std::string(t) : cfg.gets("title", GAME.titles[0]->id);
+		for (int i = 0; i < GAME.titleCount; i++)
+			if (want == GAME.titles[i]->id)
+				vnba::game::setTitleIndex(i);
+	}
 	loadBinds();
 	for (int i = 0; i < GAME.optionCount; i++)	// the game's own settings
 		vnba::game::setOption(i, cfg.geti((std::string("game_") + GAME.options[i].key).c_str(), GAME.options[i].defaultValue));
@@ -1819,5 +1846,21 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 	if (useD3D) d3dp::shutdown();
 #endif
 	SDL_Quit();
+	if (restartRequested) {	// another title: the same program again, from the start
+#ifdef _WIN32
+		wchar_t exe[MAX_PATH];
+		if (GetModuleFileNameW(nullptr, exe, MAX_PATH) > 0) {
+			std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
+			STARTUPINFOW si {}; si.cb = sizeof(si);
+			PROCESS_INFORMATION pi {};
+			if (CreateProcessW(exe, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+				CloseHandle(pi.hThread);
+				CloseHandle(pi.hProcess);
+			}
+		}
+#else
+		execv("/proc/self/exe", programArgv);
+#endif
+	}
 	return 0;
 }

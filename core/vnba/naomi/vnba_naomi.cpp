@@ -18,8 +18,10 @@
 //   Main board ID chip (X76F100) through the SH-4 port PDTRA (hw/sh4/modules/bsc.cpp).
 //   0x01000000-0x01FFFFFF  G2 external devices: none (the BIOS probes for network/DIMM boards
 //                and finds nothing); the printer port answers "ready" as on Flycast.
-// No M3 communication board, multiboard, Atomiswave or ROM decryption: the BIOS and the game do
-// not use them (VNBA_NAOMI_SURVEY). An access to the decryption port is reported once.
+// The game's profile picks the ROM board (vnba::game::Board): a plain M2 (Virtua NBA, HOTD2), an
+// M2 with the 315-5881 decryption chip (PIO reads at 0x4001FFFE, vnba_5881.cpp) or an M1 (DMA from
+// an offset without bit 29 is compressed and encrypted, decoded as MAME's naomim1.cpp does).
+// No M3 communication board, multiboard or Atomiswave.
 //
 // Save states keep Flycast's layout (naomi_Serialize and the M2 cartridge part of
 // naomi_cart_serialize).
@@ -37,6 +39,8 @@
 #include "hw/sh4/sh4_sched.h"
 #include "hw/mem/addrspace.h"
 #include "serialize.h"
+#include "vnba_5881.h"
+#include "vnba/game/vnba_game.h"
 
 #include <algorithm>
 
@@ -52,6 +56,117 @@ bool haveCartridge()
 	return CurrentCartridge != nullptr;
 #endif
 }
+
+using vnba::game::Board;
+Board boardType() { return vnba::game::profile().board; }
+
+// M1 board: compressed, encrypted DMA (Flycast's M1Cartridge, from MAME naomim1.cpp, BSD-3-Clause)
+struct M1Stream
+{
+	u8 buffer[1024] {};
+	u8 dict[111] {}, hist[2] {};
+	u64 availVal = 0;
+	u32 romCur = 0, bufferSize = 0, availBits = 0;
+	bool ended = false, hasHistory = false, active = false;
+	const u8 *rom = nullptr;
+	u32 romSize = 0;
+
+	void reset() { *this = M1Stream(); }
+	u32 next32()
+	{
+		u8 a = 0, b = 0, c = 0, d = 0;
+		if (rom && romCur + 4 <= romSize) { a = rom[romCur]; b = rom[romCur + 1]; c = rom[romCur + 2]; d = rom[romCur + 3]; }
+		romCur += 4;
+		const u32 key = vnba::game::profile().boardKey;
+		const u32 swapped = (key >> 24) | ((key >> 8) & 0xFF00) | ((key << 8) & 0xFF0000) | (key << 24);
+		return swapped ^ (((b ^ d) << 24) | ((a ^ c) << 16) | (b << 8) | a);
+	}
+	u32 look(u32 bits)
+	{
+		if (bits > availBits) {
+			availVal = (availVal << 32) | next32();
+			availBits += 32;
+		}
+		return (availVal >> (availBits - bits)) & ((1 << bits) - 1);
+	}
+	void skip(u32 bits) { availBits -= bits; }
+	u32 get(u32 bits) { u32 r = look(bits); skip(bits); return r; }
+	// a new DMA offset: from the ROM (bit 29 clear) the stream is compressed
+	void start(u32 dmaOffset, const u8 *romPtr, u32 size)
+	{
+		rom = romPtr; romSize = size;
+		romCur = dmaOffset & 0x1fffffff;
+		active = (dmaOffset & 0x20000000) == 0 && romCur < romSize;
+		if (!active)
+			return;
+		availVal = 0; availBits = 0;
+		ended = false; hasHistory = false; bufferSize = 0;
+		for (auto& e : dict)
+			e = get(8);
+	}
+	void put(u8 byte)
+	{
+		if (dict[0] & 64) {
+			if (bufferSize < 2)
+				buffer[bufferSize] = hasHistory ? hist[bufferSize] - byte : byte;
+			else
+				buffer[bufferSize] = buffer[bufferSize - 2] - byte;
+		}
+		else
+			buffer[bufferSize] = byte;
+		bufferSize++;
+	}
+	void fill()
+	{
+		while (bufferSize < sizeof(buffer) && !ended) {
+			switch (look(3)) {
+			case 0: case 1: {	// 00+2 - 0000+esc
+				skip(2);
+				int addr = get(2);
+				put(addr ? dict[addr] : get(8));
+				break;
+			}
+			case 2: skip(3); put(dict[get(2) + 4]); break;	// 010+2
+			case 3: skip(3); put(dict[get(3) + 8]); break;	// 011+3
+			case 4: case 5: skip(2); put(dict[get(5) + 16]); break;	// 10+5
+			default: {	// 11+6
+				skip(2);
+				int addr = get(6) + 48;
+				if (addr == 111) ended = true;
+				else put(dict[addr]);
+				break;
+			}
+			}
+		}
+		while (bufferSize < sizeof(buffer))
+			buffer[bufferSize++] = 0;
+	}
+	void advance(u32 size)
+	{
+		if (size < bufferSize) {
+			memmove(buffer, buffer + size, bufferSize - size);
+			bufferSize -= size;
+		}
+		else {
+			hist[0] = buffer[bufferSize - 2];
+			hist[1] = buffer[bufferSize - 1];
+			hasHistory = true;
+			bufferSize = 0;
+		}
+	}
+	void serialize(Serializer& ser) const
+	{
+		ser << buffer; ser << dict; ser << hist; ser << availVal; ser << romCur; ser << bufferSize;
+		ser << availBits; ser << ended; ser << hasHistory; ser << active;
+	}
+	void deserialize(Deserializer& deser)
+	{
+		deser >> buffer; deser >> dict; deser >> hist; deser >> availVal; deser >> romCur; deser >> bufferSize;
+		bufferSize = std::min<u32>(bufferSize, sizeof(buffer));
+		deser >> availBits; deser >> ended; deser >> hasHistory; deser >> active;
+	}
+};
+M1Stream m1;
 
 X76F100 mainBoardId;	// on the main board
 X76F100 romBoardId;		// on the ROM board
@@ -113,6 +228,13 @@ struct RomBoard
 	u16 pioRead()
 	{
 		u32 offset = pioOffset;
+		if ((offset & 0x40000000) && boardType() == Board::M2Crypt) {
+			if (offset == 0x4001fffe) {	// the decryption chip's output
+				cyptoSetKey(vnba::game::profile().boardKey);
+				return cryptoDecrypt();
+			}
+			return 0;
+		}
 		if (offset & 0x40000000) {
 			static bool warned;
 			if (!warned) {
@@ -121,7 +243,7 @@ struct RomBoard
 			}
 			return 0;
 		}
-		if (!flatMode())
+		if (!flatMode() && boardType() != Board::M1)	// (the M1 board has no 4 MB mode)
 			offset = map4mb(offset);
 		offset &= 0x1fffffff;
 		u16 v = 0xffff;	// past the end of the ROM: open bus
@@ -138,7 +260,7 @@ struct RomBoard
 			return nullptr;
 		}
 		u32 offset;
-		if (flatMode()) {
+		if (flatMode() || boardType() == Board::M1) {
 			offset = dmaOffset & 0x1fffffff;
 			if (offset >= romSize) {
 				size = 0;
@@ -160,6 +282,25 @@ struct RomBoard
 };
 RomBoard board;
 
+} // namespace
+} // namespace vnba::naomi
+
+// 315-5881: a ciphered word (vnba_5881.cpp): the decryption work RAM, or the ROM (big endian words)
+u16 vnba_5881_read(u32 addr)
+{
+	using namespace vnba::naomi;
+	if ((addr & 0xffff0000) == 0x01000000) {
+		const u32 base = 2 * (addr & 0x7fff);
+		return board.cryptRam[base + 1] | (board.cryptRam[base] << 8);
+	}
+	if (!board.bind() || 2 * (u64)addr + 1 >= board.romSize)
+		return 0xffff;
+	return board.rom[2 * addr + 1] | (board.rom[2 * addr] << 8);
+}
+
+namespace vnba::naomi {
+namespace {
+
 // M3 communication board registers 0x5F7018-28: no board. Values of an idle board.
 u16 commCtrl = 0xC000;
 
@@ -177,6 +318,15 @@ int dmaStep(int, int, int, void *)
 	SB_GDLEND += len;
 	while (len > 0) {
 		u32 piece = len;
+		if (m1.active) {	// M1: decoded data, the offset stays where the stream began
+			m1.fill();
+			piece = std::min<u32>(piece, sizeof(m1.buffer));
+			WriteMemBlock_nommu_ptr(dst, (u32 *)m1.buffer, piece);
+			m1.advance(piece);
+			len -= piece;
+			dst += piece;
+			continue;
+		}
 		const u8 *src = board.dmaPtr(piece);
 		if (piece == 0) {
 			INFO_LOG(NAOMI, "VNBA: cartridge DMA past the end of the ROM");
@@ -242,9 +392,11 @@ const u8 kIdChipImage[0x84] = {
 
 } // namespace
 
-// naomi_cart_serialize / naomi_cart_deserialize: the M2 cartridge part
+// naomi_cart_serialize / naomi_cart_deserialize: the cartridge part (M1: its stream first)
 void serializeCart(Serializer& ser)
 {
+	if (boardType() == Board::M1)
+		m1.serialize(ser);
 	ser << board.cryptRam;
 	ser << board.pioOffset;
 	ser << board.pioAutoInc;
@@ -254,6 +406,11 @@ void serializeCart(Serializer& ser)
 
 void deserializeCart(Deserializer& deser)
 {
+	if (boardType() == Board::M1) {
+		m1.deserialize(deser);
+		board.bind();
+		m1.rom = board.rom; m1.romSize = board.romSize;
+	}
 	deser >> board.cryptRam;
 	deser >> board.pioOffset;
 	deser >> board.pioAutoInc;
@@ -376,12 +533,19 @@ void WriteMem_naomi(u32 address, u32 data, u32 size)
 		board.pioOffset = (board.pioOffset & 0xffff0000) | data;
 		return;
 	case NAOMI_ROM_DATA_addr:
-		// a write only matters for the decryption chip (not supported)
+		// a write only matters for the decryption chip: its work RAM and registers
 		if (board.pioOffset & 0x40000000) {
 			if (board.pioOffset & 0x00020000) {
 				const u32 o = board.pioOffset & (sizeof(board.cryptRam) - 1);
 				board.cryptRam[o] = data;
 				board.cryptRam[(o + 1) & (sizeof(board.cryptRam) - 1)] = data >> 8;
+			}
+			else if (boardType() == Board::M2Crypt) {
+				switch (board.pioOffset & 0x1ffff) {
+				case 0x1fff8: cyptoSetLowAddr((u16)data); break;
+				case 0x1fffa: cyptoSetHighAddr((u16)data); break;
+				case 0x1fffc: cyptoSetSubkey((u16)data); break;
+				}
 			}
 		}
 		if (board.pioAutoInc)
@@ -389,9 +553,11 @@ void WriteMem_naomi(u32 address, u32 data, u32 size)
 		return;
 	case NAOMI_DMA_OFFSETH_addr:
 		board.dmaOffset = (board.dmaOffset & 0x0000ffff) | ((data & 0x7fff) << 16);
+		if (boardType() == Board::M1 && board.bind()) m1.start(board.dmaOffset, board.rom, board.romSize);
 		return;
 	case NAOMI_DMA_OFFSETL_addr:
 		board.dmaOffset = (board.dmaOffset & 0xffff0000) | data;
+		if (boardType() == Board::M1 && board.bind()) m1.start(board.dmaOffset, board.rom, board.romSize);
 		return;
 	case NAOMI_DMA_COUNT_addr:
 		board.dmaCount = data;
@@ -468,6 +634,8 @@ void naomi_reg_Reset(bool hard)
 		board.owner = nullptr;
 #endif
 		board.reset();
+		m1.reset();
+		cryptoReset();
 		commCtrl = 0xC000;
 		printerStatus = 0xf;
 		mainBoardId.reset();

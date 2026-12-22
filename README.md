@@ -29,9 +29,11 @@ Nothing derived from any game is part of the base.
 ```
 <game>/
   game.env        names: GAME_ID, GAME_TITLE, GAME_EXE, GAME_PKG, GAME_LAUNCHER, GAME_ROM_ZIP,
-                  GAME_BIOS_ZIP, GAME_REPO (owner/name on GitHub, for the updater)
+                  GAME_BIOS_ZIP, GAME_REPO (owner/name on GitHub, for the updater),
+                  GAME_TITLES ("id:zip id:zip", several games in one program; optional)
   game/game.cpp   the game's profile: vnba::game::profile() (see core/vnba/game/vnba_game.h)
-  seeds.txt       code entry points that guide the generator (addresses only)
+  seeds.txt       code entry points that guide the generator (addresses only);
+                  seeds_<id>.txt per title when GAME_TITLES is set
   res/game.rc     Windows icon and version information (optional)
   docs/           LEEME.txt, README.txt, LEEME-linux.txt, README-linux.txt (copied into the packages)
 ```
@@ -45,8 +47,28 @@ crosshair), built-in cheats, the game's own options (Settings > Options, read wi
 `vnba::game::option(i)`), a per-frame hook (`frameTick`, on the emulation thread) and the optional
 widescreen patches (`applyPatches`, `runHook`).
 
-Games so far: Virtua NBA (`vnba/` in its repository) and The House of the Dead 2 (`hotd2/`, light
-guns, its own BIOS, no ROM header). Online play is offered only for games without light guns (the
+Optional trailing fields:
+
+* `titles` / `titleCount` / `titleSubtitle`: several games in one program (Virtua Tennis 1 and 2).
+  Left/right in the launcher switches the title; the choice is saved (cfg `title`, or env `VNBA_TITLE`)
+  and the program restarts itself. Each title has its own game module (`<id>_game.dll` /
+  `lib<id>_game.so`), boot snapshot and save-state slot; the builder generates every title whose ROM
+  zip is present.
+* `board` / `boardKey`: the ROM board. `M2` (plain), `M2Crypt` (315-5881 decryption of PIO reads,
+  `core/vnba/naomi/vnba_5881.cpp`) or `M1` (the M1 decompressor on DMA, as MAME's naomim1).
+  ROM files can be loaded word-interleaved (`RomLoad::InterleavedWord`) or copied from another
+  offset (`RomLoad::Copy`).
+* `rttToVram`: write each render to texture back to VRAM in the format the game asked for (GL,
+  Vulkan and D3D11). Needed when the game reads it back as a texture through a path the GPU cache
+  misses (Virtua Tennis' attract blur with threaded rendering).
+
+Games can also hook the TA: `vnba_sprite_hook` (per sprite, may keep it unsqueezed in widescreen) and
+`vnba_ta_frame_hook` (start/end of each list parse). `VNBA_SYNC_RENDER=1` forces non-threaded
+rendering for tests.
+
+Games so far: Virtua NBA (`vnba/` in its repository), The House of the Dead 2 (`hotd2/`, light
+guns, its own BIOS, no ROM header) and Virtua Tennis 1 + 2 (`vt/`, two titles, M2 encrypted and M1
+boards). Online play is offered only for games without light guns (the
 gun positions are not exchanged yet).
 
 ## Rendering

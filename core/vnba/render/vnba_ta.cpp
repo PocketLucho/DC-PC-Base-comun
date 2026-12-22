@@ -30,6 +30,11 @@ bool vnba_sprite_fill_edges = true;
 bool vnba_sprite_keep_fullscreen = false;
 // the game's patches may adjust every finished polygon strip (2D drawn as polygons, letterbox bars)
 void (*vnba_poly_hook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
+// the game's patches may keep a sprite as the game drew it (true), before the widescreen squeeze:
+// a 2D picture that must simply be stretched (Virtua Tennis' title)
+bool (*vnba_sprite_hook)(const Vertex *quad, u32 listType);
+// the game's patches: a frame's display lists begin (false) / end (true)
+void (*vnba_ta_frame_hook)(bool end);
 #else
 extern float vnba_sprite_squeeze;	// ta_vtx.cpp
 extern float vnba_sprite_keep_z;
@@ -101,6 +106,14 @@ public:
 	Parser(TA_context *ta, const TextureGetter& getTexture) : r(ta->rend), ta(ta), getTexture(getTexture) {}
 
 	void parse()
+	{
+		if (vnba_ta_frame_hook != nullptr)
+			vnba_ta_frame_hook(false);
+		parseLists();
+		if (vnba_ta_frame_hook != nullptr)
+			vnba_ta_frame_hook(true);
+	}
+	void parseLists()
 	{
 		reset();
 		PolyParam& bg = r.global_param_op.front();
@@ -512,6 +525,8 @@ private:
 		int edges = 0;
 		Vertex quad[4];
 		bool keep = vnba_sprite_keep_z != 0.f && std::fabs(cv[2].z - vnba_sprite_keep_z) < 0.01f;
+		if (vnba_sprite_squeeze != 1.f && vnba_sprite_hook != nullptr && vnba_sprite_hook(cv, list))
+			keep = true;
 		if (vnba_sprite_squeeze != 1.f && vnba_sprite_keep_fullscreen) {
 			// full-screen layers (fades, blurs) must keep covering the whole wide frame; a
 			// full-screen layer positioned through the (16:9) camera covers only the middle 3/4:

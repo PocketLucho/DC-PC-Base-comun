@@ -425,6 +425,9 @@ class VnbaD3D11Renderer final : public Renderer
 	std::vector<Tex> texSlots;
 	std::vector<u32> freeTexSlots;
 	Tex palTex, output, dummy;
+	Tex rttRead;	// render to texture read back (config::RenderToTextureBuffer)
+	ID3D11Texture2D *rttStaging = nullptr;
+	std::vector<u32> rttPixels;
 	u32 outW = 0, outH = 0;
 	struct Target { Tex color; ID3D11Texture2D *depth = nullptr; ID3D11DepthStencilView *dsv = nullptr; int w = 0, h = 0; };
 	Target main, rtt;
@@ -1316,7 +1319,7 @@ public:
 		for (Tex& t : texSlots) t.free();
 		texSlots.clear();
 		freeTexSlots.clear();
-		palTex.free(); output.free(); dummy.free();
+		palTex.free(); output.free(); dummy.free(); rttRead.free(); release(rttStaging);
 		for (Target *t : { &main, &rtt }) { t->color.free(); release(t->dsv); release(t->depth); t->w = t->h = 0; }
 		release(headUav); release(headTex); release(nodeUav); release(nodeBuf); release(counterUav); release(counterBuf);
 		release(vbuf); release(ibuf); release(mvbuf);
@@ -1370,7 +1373,31 @@ public:
 		setFrameConstants();
 		drawScene(t);
 
-		if (isRtt) {
+		if (isRtt && config::RenderToTextureBuffer) {
+			// the game reads its render to texture back: the picture goes into VRAM
+			if (!rttRead.tex || rttRead.w != w || rttRead.h != h) {
+				createTex(rttRead, w, h, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+				release(rttStaging);
+				D3D11_TEXTURE2D_DESC td {};
+				td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+				td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
+				td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+				dev->CreateTexture2D(&td, nullptr, &rttStaging);
+			}
+			if (rttRead.tex && rttStaging) {
+				resolve(t, rttRead);
+				dc->CopyResource(rttStaging, rttRead.tex);
+				D3D11_MAPPED_SUBRESOURCE m;
+				if (SUCCEEDED(dc->Map(rttStaging, 0, D3D11_MAP_READ, 0, &m))) {
+					rttPixels.resize((size_t)w * h);
+					for (int y = 0; y < h; y++)
+						memcpy(&rttPixels[(size_t)y * w], (const u8 *)m.pData + (size_t)y * m.RowPitch, (size_t)w * 4);
+					dc->Unmap(rttStaging, 0);
+					vnba::writeRenderToVram(*ctx, rttPixels.data(), w, h);
+				}
+			}
+		}
+		else if (isRtt) {
 			// the picture stays on the GPU as the texture at the destination address
 			int pw, ph;
 			vnba::pvrFramebufferSize(*ctx, pw, ph);

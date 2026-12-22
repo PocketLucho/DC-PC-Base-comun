@@ -8,6 +8,7 @@
 #include <vector>
 
 struct FramebufferInfo;
+struct rend_context;
 
 namespace vnba {
 
@@ -65,6 +66,10 @@ void decodePalette(u32 *out);
 
 // The picture the game drew directly into the frame buffer (boot screens), RGBA.
 void readFramebuffer(const ::FramebufferInfo& info, std::vector<u32>& out, int& width, int& height);
+// "Copy rendered textures to VRAM" (config::RenderToTextureBuffer, games that read their render
+// to texture back): a render to texture's picture (RGBA8, row 0 at the top, width x height) packed
+// in the frame buffer format (fb_W_CTRL) into VRAM at fb_W_SOF1, inside the frame buffer clip
+void writeRenderToVram(const ::rend_context& ctx, const u32 *rgba, int width, int height);
 
 // Debugging (VNBA_TEX_VERIFY): hash of decoded pixels, as Texture::decodedHash.
 u64 hashPixels(const void *data, size_t size);

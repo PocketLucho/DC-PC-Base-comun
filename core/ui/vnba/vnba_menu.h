@@ -61,6 +61,7 @@ public:
 	virtual bool padConnected() = 0;
 	virtual void startGame() = 0;	// launcher: "Start game"
 	virtual void quit() = 0;	// launcher: "Quit"
+	virtual void switchTitle(int d) {}	// launcher, games with several titles: left / right
 	virtual void resume() = 0;	// pause menu: back
 	virtual double time() = 0;	// seconds, for messages
 };

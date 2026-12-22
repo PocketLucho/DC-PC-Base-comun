@@ -330,11 +330,26 @@ void load(const std::string& path, const std::string& dataDir)
 	for (int i = 0; i < set->count; i++)
 	{
 		const RomFile& f = set->files[i];
+		if (f.load == vnba::game::RomLoad::Copy) {
+			if ((u64)f.offset + f.length > romImage.size() || (u64)f.source + f.length > romImage.size())
+				throw FlycastException("Invalid ROM layout");
+			memmove(&romImage[f.offset], &romImage[f.source], f.length);
+			continue;
+		}
 		Zip *zip;
 		const Zip::Entry *e = find(zips, f.crc, f.name, zip);
 		if (e == nullptr)
 			throw FlycastException(strprintf("Cannot find %s", f.name));
-		if (zip->read(*e, &romImage[f.offset], f.length) == 0)
+		if (f.load == vnba::game::RomLoad::InterleavedWord) {
+			// 16-bit words every 4 bytes: this chip holds every other word
+			std::vector<u8> buf(f.length);
+			if ((u64)f.offset + (u64)f.length * 2 - 2 > romImage.size() || zip->read(*e, buf.data(), f.length) == 0)
+				throw FlycastException(strprintf("Cannot read %s", f.name));
+			for (u32 k = 0; k + 1 < f.length; k += 2)
+				memcpy(&romImage[f.offset + k * 2], &buf[k], 2);
+			continue;
+		}
+		if ((u64)f.offset + f.length > romImage.size() || zip->read(*e, &romImage[f.offset], f.length) == 0)
 			throw FlycastException(strprintf("Cannot read %s", f.name));
 	}
 
