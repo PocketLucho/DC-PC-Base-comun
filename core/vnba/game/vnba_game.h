@@ -160,8 +160,9 @@ struct Profile
 								// stick then does not press the directions)
 
 	// ---- widescreen (optional) ----
-	// only part of the game is widescreen (its 3D, not its videos): what is on screen now. The picture is
-	// shown 4:3 while it returns false (null: always 16:9 with the option on)
+	// for games whose patches fit a 16:9 view into the 640 pixels of the picture (anamorphic), instead of the
+	// renderer drawing more at the sides: true while such a view is on screen. The picture is then stretched to
+	// 16:9; while it returns false (videos) it is shown 4:3
 	bool (*wideNow)();
 
 	// ---- the menus (optional) ----

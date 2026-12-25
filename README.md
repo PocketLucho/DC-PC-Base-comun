@@ -74,7 +74,8 @@ Optional trailing fields:
 * `controls` / `controlCount` / `analogSticks`: the game's own list for Settings > Controls (instead of four
   buttons, START, coin...), and sticks and triggers given to the game as analog values.
 * `boardName`, `hidden` (`HideOnline`, `HideRegion`, `HideSmooth2d`, `HideDsp`), `romZipAlt`.
-* `wideNow`: for games where only the 3D is widescreen: the picture is shown 4:3 while it returns false.
+* `wideNow`: for games whose patches fit a 16:9 view into the 640 pixels (anamorphic) instead of the renderer
+  drawing more at the sides: the picture is stretched to 16:9 while it returns true and shown 4:3 otherwise.
 * `machine` (`core/vnba/game/vnba_machine.h`): a board with an engine of its own in the game's repository. The
   program drives it with the libretro calls it uses for the runtime, so the window, menus, controls, save
   states, graphics options and updater are the same. It can draw with OpenGL (the program's framebuffer),
@@ -82,7 +83,8 @@ Optional trailing fields:
   builder compiles with `builder/sdk_<id>` (its headers and its `.cpp` part of the module) instead of `sdk/`.
 * `codeSegment` / `fpscrDefault`: the segment the game's code runs in (Dolphin Blue: P1,
   0x80000000) and its FPSCR (Dolphin Blue: RM=0, 0x00040000); the generator emits each block for
-  that segment and decodes with that FPSCR (defaults: P0 and 0x00040001).
+  that segment and decodes with that FPSCR (defaults: P0 and 0x00040001). With a wrong
+  FPSCR no block matches and the whole game runs on the interpreter: look at the counts of `VNBA_AOT_STATS=1`.
 * `rttToVram`: write each render to texture back to VRAM in the format the game asked for (GL,
   Vulkan and D3D11). Needed when the game reads it back as a texture through a path the GPU cache
   misses (Virtua Tennis' attract blur with threaded rendering).

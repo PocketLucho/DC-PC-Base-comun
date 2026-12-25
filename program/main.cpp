@@ -632,7 +632,8 @@ static std::map<std::string, std::string> coreOptions()
 {
 	std::map<std::string, std::string> o;
 	o["reicast_internal_resolution"] = kResOpt[std::clamp(cfg.geti("res", 2), 0, 7)];
-	o["reicast_widescreen_hack"] = cfg.getb("widescreen", true) ? "enabled" : "disabled";
+	// (wideNow: the game itself fits the wider view in its 640 pixels, the renderer adds nothing at the sides)
+	o["reicast_widescreen_hack"] = cfg.getb("widescreen", true) && !GAME.wideNow ? "enabled" : "disabled";
 	o["reicast_enable_rttb"] = GAME.rttToVram && !getenv("VNBA_NO_RTTB") ? "enabled" : "disabled";	// (VNBA_NO_RTTB: testing)
 	o["reicast_alpha_sorting"] = cfg.getb("per_pixel", true) ? "per-pixel (accurate)" : "per-strip (fast)";
 	o["reicast_native_depth_interpolation"] = cfg.getb("native_depth", true) ? "enabled" : "disabled";
