@@ -1244,7 +1244,7 @@ static bool gun2FirstPad() { return cfg.getb("gun2_pad1", false); }
 
 static float gamePictureAspect()
 {
-	return vnba::game::profile().widescreen && cfg.getb("widescreen", true) ? 16.f / 9.f : 4.f / 3.f;
+	return GAME.widescreen && cfg.getb("widescreen", true) && (!GAME.wideNow || GAME.wideNow()) ? 16.f / 9.f : 4.f / 3.f;
 }
 static void gamePictureRect(float& x0, float& y0, float& w, float& h)
 {
@@ -1278,7 +1278,10 @@ int main(int argc, char **argv)
 	saveDir = path("data/saves");
 	mkdir_p(dataDir.c_str()); mkdir_p(saveDir.c_str());
 	romPath = GAME.discFolder ? findDisc() : path(std::string("roms/") + GAME.romZip);
-	if (!exists(romPath) && exists(path(GAME.romZip))) romPath = path(GAME.romZip);
+	if (!GAME.discFolder)
+		for (const char *z : { GAME.romZip, GAME.romZipAlt })
+			for (const char *dir : { "roms/", "" })
+				if (z && !exists(romPath) && exists(path(std::string(dir) + z))) romPath = path(std::string(dir) + z);
 	vnba::game::setMenusInSpanish(!host.english());
 	const bool generating = getenv("VNBA_GENERATE") != nullptr;
 #ifdef _WIN32

@@ -159,9 +159,16 @@ struct Profile
 	bool analogSticks;			// the game reads the sticks and triggers as analog values (the left
 								// stick then does not press the directions)
 
+	// ---- widescreen (optional) ----
+	// only part of the game is widescreen (its 3D, not its videos): what is on screen now. The picture is
+	// shown 4:3 while it returns false (null: always 16:9 with the option on)
+	bool (*wideNow)();
+
 	// ---- the menus (optional) ----
 	const char *boardName;		// launcher: "SEGA NAOMI" if null
 	uint32_t hidden;			// rows this game has no use for: Hide* flags
+
+	const char *romZipAlt;		// another name the ROM set may have ("swracer.zip")
 
 	// ---- another board (optional) ----
 	const Machine *machine;		// its engine, instead of the runtime (vnba_machine.h)

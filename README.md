@@ -30,11 +30,14 @@ Nothing derived from any game is part of the base.
 <game>/
   game.env        names: GAME_ID, GAME_TITLE, GAME_EXE, GAME_PKG, GAME_LAUNCHER, GAME_ROM_ZIP,
                   GAME_BIOS_ZIP, GAME_REPO (owner/name on GitHub, for the updater),
-                  GAME_TITLES ("id:zip id:zip", several games in one program; optional)
+                  GAME_TITLES ("id:zip id:zip", several games in one program; optional;
+                  "id:a.zip,b.zip" = either name, "id:folder/" = a Dreamcast disc in that folder)
   game/game.cpp   the game's profile: vnba::game::profile() (see core/vnba/game/vnba_game.h)
   seeds.txt       code entry points that guide the generator (addresses only);
                   seeds_<id>.txt per title when GAME_TITLES is set
   res/game.rc     Windows icon and version information (optional)
+  game.cmake      included by the program's build (optional): a board with its own engine
+  package.sh      sourced while a package is made (optional): other folders, builder/sdk_<id>
   docs/           LEEME.txt, README.txt, LEEME-linux.txt, README-linux.txt (copied into the packages)
 ```
 
@@ -61,6 +64,22 @@ Optional trailing fields:
   two Sega controllers on Maple buses A/B instead of the JVS I/O board, coins at 0x00600280).
   ROM files can be loaded word-interleaved (`RomLoad::InterleavedWord`) or copied from another
   offset (`RomLoad::Copy`).
+* `Board::Dreamcast` with `discFolder`, `discProduct` and `dreamcast(DreamcastSettings&)`: a game for the
+  console, from the player's `.chd` / `.gdi` (`core/vnba/dc/`): the disc (`vnba_disc.cpp`), the console's BIOS
+  calls (`vnba_dc.cpp`: GD-ROM, CD audio, flash, system information; no BIOS file, no boot snapshot) and the
+  Maple bus (`vnba_dc_maple.cpp`: a controller with a memory card). The flash (`data/dc_nvmem.bin`) and the
+  memory card (`data/<product>_vmu_save_A1.bin`) have Flycast's names and formats, so older saves work.
+  The console's font is not included (games that draw text with the BIOS font show blanks). `VNBA_GD_LOG=1`
+  prints the disc requests.
+* `controls` / `controlCount` / `analogSticks`: the game's own list for Settings > Controls (instead of four
+  buttons, START, coin...), and sticks and triggers given to the game as analog values.
+* `boardName`, `hidden` (`HideOnline`, `HideRegion`, `HideSmooth2d`, `HideDsp`), `romZipAlt`.
+* `wideNow`: for games where only the 3D is widescreen: the picture is shown 4:3 while it returns false.
+* `machine` (`core/vnba/game/vnba_machine.h`): a board with an engine of its own in the game's repository. The
+  program drives it with the libretro calls it uses for the runtime, so the window, menus, controls, save
+  states, graphics options and updater are the same. It can draw with OpenGL (the program's framebuffer),
+  Vulkan and Direct3D 11 (on the program's device). With `VNBA_GENERATE` it writes `aot_gen_*.cpp`, which the
+  builder compiles with `builder/sdk_<id>` (its headers and its `.cpp` part of the module) instead of `sdk/`.
 * `codeSegment` / `fpscrDefault`: the segment the game's code runs in (Dolphin Blue: P1,
   0x80000000) and its FPSCR (Dolphin Blue: RM=0, 0x00040000); the generator emits each block for
   that segment and decodes with that FPSCR (defaults: P0 and 0x00040001).
@@ -70,11 +89,12 @@ Optional trailing fields:
 
 Games can also hook the TA: `vnba_sprite_hook` (per sprite, may keep it unsqueezed in widescreen) and
 `vnba_ta_frame_hook` (start/end of each list parse). `VNBA_SYNC_RENDER=1` forces non-threaded
-rendering for tests.
+rendering for tests; `VNBA_TEST_PRESS="frame:hexmask:frames,..."` presses controls (bit = `Control::input`).
 
 Games so far: Virtua NBA (`vnba/` in its repository), The House of the Dead 2 (`hotd2/`, light
 guns, its own BIOS, no ROM header) and Virtua Tennis 1 + 2 (`vt/`, two titles, M2 encrypted and M1
-boards) and Dolphin Blue (`dblue/`, Atomiswave). Online play is offered only for games without light guns (the
+boards) and Dolphin Blue (`dblue/`, Atomiswave) and Star Wars Racer (`swr/`, two titles: the
+arcade, a Sega Hikaru `machine`, and Episode I Racer for Dreamcast). Online play is offered only for games without light guns (the
 gun positions are not exchanged yet).
 
 ## Rendering
