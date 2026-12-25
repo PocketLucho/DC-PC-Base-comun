@@ -3,6 +3,8 @@
 #include "vnba/game/vnba_game.h"
 #include "vnba/render/vnba_vk_api.h"
 #include "vnba/render/vnba_vk_spirv.h"
+#include "vnba/game/vnba_game.h"
+#include "vnba/game/vnba_machine.h"
 #include <SDL_vulkan.h>
 #include <algorithm>
 #include <cstdio>
@@ -14,6 +16,12 @@ namespace {
 
 vnba::vk::Fns fn;
 VnbaVkHost hostInfo {};
+// the renderer that uses the device: the runtime's, or the one of the game's own board
+void setHost(const VnbaVkHost *h)
+{
+	if (const vnba::game::Machine *m = vnba::game::profile().machine) m->vk_set_host(h);
+	else vnba_vk_set_host(h);
+}
 SDL_Window *win;
 VkInstance instance;
 VkSurfaceKHR surface;
@@ -505,7 +513,7 @@ bool init(SDL_Window *window, bool vsync, std::string& error)
 	hostInfo.provokingVertexLast = provoking;
 	hostInfo.anisotropy = base.features.samplerAnisotropy;
 	hostInfo.fn = &fn;
-	vnba_vk_set_host(&hostInfo);
+	setHost(&hostInfo);
 	return true;
 }
 
@@ -567,7 +575,8 @@ void present(const Frame& f)
 
 	if (f.game) {
 		uint32_t iw, ih, w, h;
-		VkImageView v = vnba_vk_frame(&iw, &ih, &w, &h);
+		const vnba::game::Machine *m = vnba::game::profile().machine;
+		VkImageView v = m ? (VkImageView)m->vk_frame(&iw, &ih, &w, &h) : vnba_vk_frame(&iw, &ih, &w, &h);
 		if (v && iw && ih) {
 			fn.vkCmdBindPipeline(c, VK_PIPELINE_BIND_POINT_GRAPHICS, f.fxaa ? pFxaa : pCopy);
 			VkDescriptorSet set = imageSet(s, v);
@@ -659,7 +668,7 @@ void shutdown()
 {
 	if (!device) return;
 	fn.vkDeviceWaitIdle(device);
-	vnba_vk_set_host(nullptr);
+	setHost(nullptr);
 	freeCanvas(menuC);
 	freeCanvas(osdC);
 	freeMem(shotBuf);

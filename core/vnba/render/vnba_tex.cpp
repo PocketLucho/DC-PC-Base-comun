@@ -5,7 +5,7 @@
 // 8-bit palettes (as indices for the shader, or through the palette when they cannot be
 // looked up there: mipmapped, VQ, second volume, trilinear), with their mipmap chains. The
 // pixels are exactly Flycast's (checked texture by texture with VNBA_TEX_VERIFY=1). YUV
-// textures are not decoded: the game does not use them (vnba/docs/pvr_survey.md).
+// textures (videos of the Dreamcast games) decode to 32 bits.
 //
 // Changes are found by content: the first time a texture is used in a frame, its VRAM (plus
 // its palette and stride when they matter) is hashed and compared with what it was decoded
@@ -139,7 +139,7 @@ Layout layout(TSP tsp, TCW tcw, int area)
 		l.type = l.gpuPalette ? TextureType::_8 : kPalType[PAL_RAM_CTRL & 3];
 		l.paletteIndex = fmt == FPAL4 ? tcw.PalSelect << 4 : (tcw.PalSelect >> 4) << 8;
 	}
-	else if (l.planar)
+	else if (l.planar || fmt == FYUV)
 		l.type = TextureType::_8888;	// planar textures decode to 32 bits
 	return l;
 }
@@ -213,6 +213,58 @@ void decodePlanar(const Layout& l, u32 *dst)
 		}
 }
 
+// YUV422: two texels of a row share U (low byte of the even one) and V (of the odd one); the high
+// bytes are their luminances
+inline u32 fromYuv(int y, int u, int v)
+{
+	u -= 128; v -= 128;
+	const int r = y + v * 11 / 8, g = y - (u * 11 + v * 22) / 32, b = y + u * 110 / 64;
+	return rgba(std::clamp(r, 0, 255), std::clamp(g, 0, 255), std::clamp(b, 0, 255), 0xFF);
+}
+void decodeYuvLevel(const Layout& l, const u8 *src, u32 w, u32 h, u32 *dst)
+{
+	const u8 *codebook = &vramData()[l.start];
+	const u32 rowTexels = l.planar ? std::min(l.stride, l.width) : w;
+	auto texel = [&](u32 x, u32 y) -> u32 {
+		u32 t = l.planar ? y * l.stride + x : twiddle(x, y, w, h);
+		const u8 *block = src;
+		if (l.tcw.VQ_Comp) {
+			block = &codebook[src[t / 4] * 8];
+			t &= 3;
+		}
+		return ((const u16 *)block)[t];
+	};
+	for (u32 y = 0; y < h; y++)
+		for (u32 x = 0; x + 1 < rowTexels; x += 2) {
+			const u32 a = texel(x, y), b = texel(x + 1, y);
+			dst[y * w + x] = fromYuv(a >> 8, a & 0xFF, b & 0xFF);
+			dst[y * w + x + 1] = fromYuv(b >> 8, a & 0xFF, b & 0xFF);
+		}
+}
+void decodeYuv(const Layout& l, Decoded& d)
+{
+	const u8 *vram = vramData();
+	if (!l.mipmaps) {
+		d.data.assign(l.width * l.height * 4, 0);
+		decodeYuvLevel(l, &vram[l.dataStart], l.width, l.height, (u32 *)d.data.data());
+		return;
+	}
+	size_t total = 0;
+	for (u32 s = 1; s <= l.width; s <<= 1)
+		total += s * s;
+	d.data.assign(total * 4, 0);
+	u32 *out = (u32 *)d.data.data();
+	u32 i = 0;
+	for (u32 s = 1; s <= l.width; s <<= 1, i++) {
+		const u8 *src = &vram[l.start + (l.tcw.VQ_Comp ? kVqMip[i] : kMip[i] * 2)];
+		if (s == 1)		// the 1x1 level is a 565 texel
+			out[0] = from565(l.tcw.VQ_Comp ? ((const u16 *)&vram[l.start + src[0] * 8])[3] : ((const u16 *)src)[0]);
+		else
+			decodeYuvLevel(l, src, s, s, out);
+		out += s * s;
+	}
+}
+
 u32 texelBytes(TextureType t) { return t == TextureType::_8888 ? 4 : t == TextureType::_8 ? 1 : 2; }
 
 template<typename T>
@@ -255,10 +307,9 @@ bool decode(const Layout& l, Decoded& d)
 	d.width = l.width;
 	d.height = l.height;
 	d.mipmaps = l.mipmaps;
-	if (l.tcw.PixelFmt == FYUV) {	// not used by the game: grey, as an unhandled texture
-		d.type = TextureType::_565;
-		d.mipmaps = false;
-		d.data.assign(l.width * l.height * 2, 0x80);
+	if (l.tcw.PixelFmt == FYUV) {
+		d.mipmaps = l.mipmaps;
+		decodeYuv(l, d);
 		return true;
 	}
 	if (l.planar) {

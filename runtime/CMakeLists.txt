@@ -54,6 +54,9 @@ target_sources(vnba_runtime_objs PRIVATE
 	${CORE}/vnba/naomi/vnba_5881.cpp
 	${CORE}/vnba/naomi/vnba_atomiswave.cpp
 	${CORE}/vnba/naomi/vnba_maple.cpp
+	${CORE}/vnba/dc/vnba_dc.cpp				# Dreamcast: BIOS calls, disc drive, controller
+	${CORE}/vnba/dc/vnba_dc_maple.cpp
+	${CORE}/vnba/dc/vnba_disc.cpp
 	${CORE}/vnba/sound/vnba_aica.cpp			# sound
 	${CORE}/vnba/sound/vnba_aica_channels.cpp
 	${CORE}/vnba/sound/vnba_aica_dsp.cpp
@@ -89,6 +92,7 @@ target_sources(vnba_runtime_objs PRIVATE
 	${DEPS}/xxHash/xxhash.c
 )
 
+target_include_directories(vnba_runtime_objs BEFORE PRIVATE ${DEPS}/libchdr/include)	# (before libretro-common, which has older copies)
 target_include_directories(vnba_runtime_objs PRIVATE
 	${CORE} ${DEPS} ${ROOT}/shell/libretro
 	${DEPS}/libretro-common/include
@@ -117,11 +121,25 @@ target_include_directories(vnba_runtime_objs PRIVATE ${DEPS}/libchdr/deps/zlib-1
 add_subdirectory(${DEPS}/nowide nowide EXCLUDE_FROM_ALL)
 target_link_libraries(vnba_runtime_objs PRIVATE zlibstatic nowide::nowide)	# their headers and definitions
 
+# libchdr (CHD disc images) with its LZMA and the decoder part of Zstandard
+set(CHDR ${DEPS}/libchdr)
+file(GLOB ZSTD_DEC ${CHDR}/deps/zstd-1.5.6/lib/common/*.c ${CHDR}/deps/zstd-1.5.6/lib/decompress/*.c)
+add_library(vnba_chdr STATIC EXCLUDE_FROM_ALL
+	${CHDR}/src/libchdr_bitstream.c ${CHDR}/src/libchdr_cdrom.c ${CHDR}/src/libchdr_chd.c ${CHDR}/src/libchdr_flac.c ${CHDR}/src/libchdr_huffman.c
+	${CHDR}/deps/lzma-24.05/src/LzmaDec.c ${CHDR}/deps/lzma-24.05/src/LzmaEnc.c ${CHDR}/deps/lzma-24.05/src/LzFind.c
+	${CHDR}/deps/lzma-24.05/src/Alloc.c ${CHDR}/deps/lzma-24.05/src/CpuArch.c
+	${ZSTD_DEC})
+target_compile_definitions(vnba_chdr PRIVATE Z7_ST ZSTD_DISABLE_ASM ZSTD_LEGACY_SUPPORT=0)
+target_include_directories(vnba_chdr PUBLIC ${CHDR}/include PRIVATE ${CHDR}/deps/lzma-24.05/include ${CHDR}/deps/zstd-1.5.6/lib)
+target_link_libraries(vnba_chdr PRIVATE zlibstatic)
+set_target_properties(vnba_chdr PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(vnba_runtime_objs PRIVATE vnba_chdr)
+
 add_library(vnba_core SHARED $<TARGET_OBJECTS:vnba_runtime_objs>)
 set_target_properties(vnba_core PROPERTIES PREFIX "" OUTPUT_NAME "vnba_core")
 add_library(vnba_runtime STATIC $<TARGET_OBJECTS:vnba_runtime_objs>)
-target_link_libraries(vnba_core PRIVATE zlibstatic nowide::nowide)
-target_link_libraries(vnba_runtime PUBLIC zlibstatic nowide::nowide)
+target_link_libraries(vnba_core PRIVATE vnba_chdr zlibstatic nowide::nowide)
+target_link_libraries(vnba_runtime PUBLIC vnba_chdr zlibstatic nowide::nowide)
 
 if(WIN32)
 	target_link_options(vnba_core PRIVATE -static)

@@ -39,7 +39,7 @@ T DYNACALL readArea0(u32 paddr)
 		break;
 	case 2:
 		if (addr >= 0x005F7000 && addr <= 0x005F70FF)
-			return (T)ReadMem_naomi(addr, sz);
+			return settings.platform.isConsole() ? 0 : (T)ReadMem_naomi(addr, sz);	// (Dreamcast: the drive, used through the BIOS)
 		if (addr >= 0x005F6800 && addr <= 0x005F7CFF)
 			return (T)sb_ReadMem(paddr);
 		if (addr >= 0x005F8000 && addr <= 0x005F9FFF)
@@ -56,7 +56,7 @@ T DYNACALL readArea0(u32 paddr)
 	case 4: case 5: case 6: case 7:	// sound RAM (8 MB window, 8 MB on NAOMI)
 		return ReadMemArr<T>(&aica::aica_ram[0], addr & ARAM_MASK);
 	default:	// G2 external devices (nothing on an Atomiswave)
-		return settings.platform.isAtomiswave() ? 0 : (T)g2ext_readMem(addr, sz);
+		return !settings.platform.isNaomi() ? 0 : (T)g2ext_readMem(addr, sz);
 	}
 	DEBUG_LOG(MEMORY, "area 0: read%d from unassigned %08x", sz * 8, addr);
 	return 0;
@@ -93,7 +93,7 @@ void DYNACALL writeArea0(u32 paddr, T data)
 		WriteMemArr(&aica::aica_ram[0], addr & ARAM_MASK, data);
 		return;
 	default:
-		if (!settings.platform.isAtomiswave())
+		if (settings.platform.isNaomi())
 			g2ext_writeMem(addr, data, sz);
 		return;
 	}

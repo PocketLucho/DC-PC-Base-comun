@@ -75,13 +75,22 @@ fi
 works "${CXXCMD[@]}" || fail "El compilador no funciona: ${CXXCMD[*]}" "The compiler does not work: ${CXXCMD[*]}"
 
 # ---------------------------------------------------------------- the games
-TITLES=(@GAME_TITLES@)	# id:romzip
+TITLES=(@GAME_TITLES@)	# id:romzip[,romzip2...], or id:folder/ for a Dreamcast disc (.chd / .gdi)
+have_rom() {	# romzip[,...] or folder/
+	local z
+	for z in ${1//,/ }; do
+		if [ "${z%/}" != "$z" ]; then
+			[ -n "$(find "$z" roms . -maxdepth 1 \( -iname '*.chd' -o -iname '*.gdi' \) -print -quit 2>/dev/null)" ] && return 0
+		elif [ -f "roms/$z" ] || [ -f "$z" ]; then return 0; fi
+	done
+	return 1
+}
 build_title() {	# id romzip
-	local id="$1" zip="$2" seeds=builder/seeds.txt
+	local id="$1" zip="$2" seeds=builder/seeds.txt sdk
 	[ -f "builder/seeds_$id.txt" ] && seeds="builder/seeds_$id.txt"
 	if [ $COMPILE_ONLY = 0 ]; then
 		chmod +x @GAME_EXE@ 2>/dev/null || true
-		say "$id: generando el código C++ a partir de tu ROM (la primera vez arranca la BIOS: unos minutos)..." "$id: generating C++ code from your ROM (the first time it boots the BIOS: a few minutes)..."
+		say "$id: generando el código C++ a partir de tu ROM (unos minutos)..." "$id: generating C++ code from your ROM (a few minutes)..."
 		rm -rf builder/gen builder/obj && mkdir -p builder/gen
 		VNBA_TITLE="$id" VNBA_AOT=1 VNBA_GENERATE=builder/gen VNBA_AOT_STATIC="$seeds" ./@GAME_EXE@ || true
 		[ -f builder/gen/aot_gen_table.cpp ] || fail "La generación ha fallado. La primera vez hace falta la BIOS @GAME_BIOS_ZIP@ en la carpeta 'data'." \
@@ -93,11 +102,15 @@ build_title() {	# id romzip
 	JOBS=$(nproc 2>/dev/null || echo 4)
 	say "$id: compilando con ${CXXCMD[0]##*/} ($JOBS núcleos, unos minutos)..." "$id: compiling with ${CXXCMD[0]##*/} ($JOBS cores, a few minutes)..."
 	rm -rf builder/obj && mkdir -p builder/obj
-	CXXFLAGS=(-std=c++17 -O2 -fPIC -fno-strict-aliasing -fvisibility=hidden -w -DNDEBUG
-		-Ibuilder/sdk/core -Ibuilder/sdk/core/deps -Ibuilder/sdk/core/deps/nowide/include)
+	CXXFLAGS=(-std=c++17 -O2 -fPIC -fno-strict-aliasing -ffp-contract=off -fvisibility=hidden -w -DNDEBUG)
+	if [ -d "builder/sdk_$id" ]; then	# a board with its own engine: its headers and its part of the module
+		CXXFLAGS+=("-Ibuilder/sdk_$id"); sdk=("builder/sdk_$id"/*.cpp)
+	else
+		CXXFLAGS+=(-Ibuilder/sdk/core -Ibuilder/sdk/core/deps -Ibuilder/sdk/core/deps/nowide/include); sdk=(builder/sdk/core/hw/sh4/aot/aot_dll_shim.cpp)
+	fi
 	export VNBA_CC_CMD
 	VNBA_CC_CMD=$(printf '%q ' "${CXXCMD[@]}" "${CXXFLAGS[@]}")
-	SRCS=(builder/gen/aot_gen_*.cpp builder/sdk/core/hw/sh4/aot/aot_dll_shim.cpp)
+	SRCS=(builder/gen/aot_gen_*.cpp "${sdk[@]}")
 	printf '%s\0' "${SRCS[@]}" | xargs -0 -n1 -P"$JOBS" bash -c '
 		o="builder/obj/$(basename "${1%.cpp}").o"
 		eval "$VNBA_CC_CMD -c \"\$1\" -o \"\$o\"" || { echo "FAILED: $1" >&2; exit 255; }
@@ -110,8 +123,8 @@ build_title() {	# id romzip
 built=0
 for t in "${TITLES[@]}"; do
 	id="${t%%:*}"; zip="${t#*:}"
-	if [ $COMPILE_ONLY = 0 ] && [ ! -f "roms/$zip" ] && [ ! -f "$zip" ]; then
-		[ ${#TITLES[@]} -gt 1 ] && echo "   ($zip no está en 'roms': $id no se construye / not in 'roms': $id is skipped)"
+	if [ $COMPILE_ONLY = 0 ] && ! have_rom "$zip"; then
+		[ ${#TITLES[@]} -gt 1 ] && echo "   (no está $zip: $id no se construye / $zip is not there: $id is skipped)"
 		continue
 	fi
 	build_title "$id" "$zip"

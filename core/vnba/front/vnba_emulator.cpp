@@ -35,6 +35,7 @@
 #include "audio/audiostream.h"
 #include "vnba_front.h"
 #include "vnba_loader.h"
+#include "vnba/dc/vnba_dc.h"
 #include "vnba/game/vnba_game.h"
 #include <algorithm>
 #include <cstring>
@@ -131,14 +132,20 @@ void Emulator::loadGame(const char *path, LoadProgress *)
 	try {
 		settings.content.path = path != nullptr ? path : "";
 		settings.content.fileName = fileNameOf(settings.content.path);
-		setPlatform(vnba::game::profile().board == vnba::game::Board::Atomiswave ? DC_PLATFORM_ATOMISWAVE : DC_PLATFORM_NAOMI);
+		const vnba::game::Board board = vnba::game::profile().board;
+		setPlatform(board == vnba::game::Board::Atomiswave ? DC_PLATFORM_ATOMISWAVE
+				: board == vnba::game::Board::Dreamcast ? DC_PLATFORM_DREAMCAST : DC_PLATFORM_NAOMI);
 		mem_map_default();
 		dc_reset(true);
-		vnba::loader::load(settings.content.path, vnba::front::dataDir());
-		nvmem::loadFiles();
 		mcfg_DestroyDevices();
-		mcfg_CreateDevices();
-		vnba::loader::configureEeprom(EEPROM);
+		if (board == vnba::game::Board::Dreamcast)
+			vnba::dc::load(settings.content.path);	// the disc, the BIOS calls, the controller and its card
+		else {
+			vnba::loader::load(settings.content.path, vnba::front::dataDir());
+			nvmem::loadFiles();
+			mcfg_CreateDevices();
+			vnba::loader::configureEeprom(EEPROM);
+		}
 		settings.input.fastForwardMode = false;
 		EventManager::event(Event::Start);
 		state = Loaded;
@@ -181,6 +188,7 @@ void Emulator::unloadGame()
 			ERROR_LOG(COMMON, "%s", e.what());
 		}
 		mcfg_DestroyDevices(true);
+		vnba::dc::unload();
 		vnba::loader::unload();
 		settings.content.reset();
 		settings.platform.system = DC_PLATFORM_DREAMCAST;
@@ -466,6 +474,8 @@ void dc_serialize(Serializer& ser)
 	ser << config::Region.get();
 	if (vnba::loader::rom() != nullptr)
 		vnba::naomi::serializeCart(ser);	// M2 ROM board (touchscreen, printer, hopper: none)
+	if (settings.platform.isConsole())
+		vnba::dc::serialize(ser);
 	kReiosAchievements.write(ser);
 }
 
@@ -495,6 +505,8 @@ void dc_deserialize(Deserializer& deser)
 	config::Region.get() = region;
 	if (vnba::loader::rom() != nullptr)
 		vnba::naomi::deserializeCart(deser);
+	if (settings.platform.isConsole())
+		vnba::dc::deserialize(deser);
 	kReiosAchievements.skip(deser);
 	sh4_sched_ffts();
 }

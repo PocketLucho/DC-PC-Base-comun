@@ -33,6 +33,7 @@ extern "C" void retro_vnba_set_threaded(bool on);
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <map>
 #include <string>
 #include <vector>
@@ -48,6 +49,7 @@ extern "C" void retro_vnba_set_threaded(bool on);
 #endif
 
 #include "vnba/game/vnba_game.h"
+#include "vnba/game/vnba_machine.h"
 #define GAME (vnba::game::profile())
 #define VNBA_TITLE (GAME.title)
 
@@ -146,6 +148,23 @@ struct Core
 	// the runtime is part of the program
 	bool load(const std::string&)
 	{
+		if (const vnba::game::Machine *m = vnba::game::profile().machine) {	// another board, with its own engine
+			retro_set_environment = m->set_environment;
+			retro_set_video_refresh = m->set_video_refresh;
+			retro_set_audio_sample = [](retro_audio_sample_t) {};
+			retro_set_audio_sample_batch = m->set_audio_sample_batch;
+			retro_set_input_poll = [](retro_input_poll_t) {};
+			retro_set_input_state = m->set_input_state;
+			retro_init = retro_deinit = [] {};
+			retro_load_game = m->load_game; retro_unload_game = m->unload_game;
+			retro_run = m->run; retro_reset = m->reset;
+			retro_get_system_av_info = m->get_system_av_info;
+			retro_serialize_size = m->serialize_size; retro_serialize = m->serialize; retro_unserialize = m->unserialize;
+			retro_get_memory_data = [](unsigned) -> void * { return nullptr; };
+			retro_get_memory_size = [](unsigned) -> size_t { return 0; };
+			retro_vnba_block_count = m->block_count;
+			return true;
+		}
 #define SET(name) name = &::name;
 		SET(retro_set_environment) SET(retro_set_video_refresh) SET(retro_set_audio_sample) SET(retro_set_audio_sample_batch)
 		SET(retro_set_input_poll) SET(retro_set_input_state) SET(retro_init) SET(retro_deinit) SET(retro_load_game)
@@ -345,7 +364,7 @@ static size_t audioBatch(const int16_t *d, size_t frames) { audioBuf.insert(audi
 
 // ============================================================ input
 static SDL_GameController *pad;
-static uint16_t padBits;	// libretro joypad bitmask (keyboard | gamepad)
+static uint32_t padBits;	// libretro joypad bitmask (keyboard | gamepad)
 
 // ---- light guns (games whose profile has lightGuns): player 1 aims with the mouse (left button
 // fires, right button reloads, middle button = START) or a gamepad stick (A / R2 fire, B / L2 reload)
@@ -427,7 +446,7 @@ static void updateGuns(bool active)
 	// no system cursor over the game: the crosshair shows where the gun points
 	SDL_ShowCursor(active && g.in ? SDL_DISABLE : SDL_ENABLE);
 }
-static uint16_t keyBits;
+static uint32_t keyBits;
 static bool menuOpen;
 static void openPad()
 {
@@ -466,8 +485,8 @@ static uint16_t readPad()
 }
 // ---- reassignable game inputs (Settings > Controls): one key and one gamepad button each,
 // vnba.ini key_<id> (SDL scancode) and pad_<id> (SDL button, or 100 + axis for the triggers)
-struct Bind { const char *id, *es, *en; int joy; int key, pad; };
-static const Bind kBinds[] = {
+using Bind = vnba::game::Control;
+static const Bind kDefaultBinds[] = {
 	{ "b1", "Botón 1", "Button 1", RETRO_DEVICE_ID_JOYPAD_B, SDL_SCANCODE_Z, SDL_CONTROLLER_BUTTON_A },
 	{ "b2", "Botón 2", "Button 2", RETRO_DEVICE_ID_JOYPAD_A, SDL_SCANCODE_X, SDL_CONTROLLER_BUTTON_B },
 	{ "b3", "Botón 3", "Button 3", RETRO_DEVICE_ID_JOYPAD_Y, SDL_SCANCODE_C, SDL_CONTROLLER_BUTTON_X },
@@ -482,9 +501,12 @@ static const Bind kBinds[] = {
 	{ "test", "Test", "Test", RETRO_DEVICE_ID_JOYPAD_L3, SDL_SCANCODE_F2, -1 },
 	{ "service", "Servicio", "Service", RETRO_DEVICE_ID_JOYPAD_R3, SDL_SCANCODE_F3, -1 },
 };
-constexpr int kNumBinds = (int)(sizeof(kBinds) / sizeof(kBinds[0]));
+// the list in use: the game's own (its profile) or the base's
+constexpr int kMaxBinds = 24;
+static const Bind *kBinds = kDefaultBinds;
+static int kNumBinds = (int)(sizeof(kDefaultBinds) / sizeof(kDefaultBinds[0]));
 constexpr int kNone = -1, kTrigger = 100;
-static int bindKey[kNumBinds], bindPad[kNumBinds];
+static int bindKey[kMaxBinds], bindPad[kMaxBinds];
 static int capturing = -1;	// waiting for a key or button for this input
 static Uint32 capturedAt;	// when the last one came (the menu ignores the pad briefly)
 
@@ -495,12 +517,13 @@ static bool padPressed(int code)
 	return SDL_GameControllerGetButton(pad, (SDL_GameControllerButton)code) != 0;
 }
 // the game's inputs from the gamepad, with the player's assignment (the left stick always moves)
-static uint16_t readPadGame()
+static uint32_t readPadGame()
 {
 	if (!pad || (vnba::game::profile().lightGuns >= 2 && gunPad(1) == pad)) return 0;	// the pad is player 2's gun
-	uint16_t b = 0;
+	uint32_t b = 0;
 	for (int i = 0; i < kNumBinds; i++)
-		if (padPressed(bindPad[i])) b |= 1 << kBinds[i].joy;
+		if (padPressed(bindPad[i])) b |= 1u << kBinds[i].input;
+	if (GAME.analogSticks) return b;	// the sticks go to the game as they are
 	const int ax = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX), ay = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
 	if (ay < -16000) b |= 1 << RETRO_DEVICE_ID_JOYPAD_UP;
 	if (ay > 16000) b |= 1 << RETRO_DEVICE_ID_JOYPAD_DOWN;
@@ -511,7 +534,7 @@ static uint16_t readPadGame()
 static int keyToJoy(SDL_Scancode s)
 {
 	for (int i = 0; i < kNumBinds; i++)
-		if (bindKey[i] == (int)s) return kBinds[i].joy;
+		if (bindKey[i] == (int)s) return kBinds[i].input;
 	switch (s) {
 	case SDL_SCANCODE_F2: return RETRO_DEVICE_ID_JOYPAD_L3;	// test
 	case SDL_SCANCODE_F3: return RETRO_DEVICE_ID_JOYPAD_R3;	// service
@@ -558,6 +581,7 @@ static std::string keyName(int sc, bool en)
 }
 static void loadBinds()
 {
+	if (GAME.controls) { kBinds = GAME.controls; kNumBinds = std::min(GAME.controlCount, kMaxBinds); }
 	for (int i = 0; i < kNumBinds; i++) {
 		bindKey[i] = cfg.geti(("key_" + std::string(kBinds[i].id)).c_str(), kBinds[i].key);
 		bindPad[i] = cfg.geti(("pad_" + std::string(kBinds[i].id)).c_str(), kBinds[i].pad);
@@ -660,7 +684,33 @@ static void videoCb(const void *data, unsigned w, unsigned h, size_t)
 	if (data == RETRO_HW_FRAME_BUFFER_VALID) { frameW = (int)w; frameH = (int)h; }
 }
 static void inputPoll() {}
-static int16_t inputState(unsigned port, unsigned device, unsigned, unsigned id)
+// analog sticks and triggers (games with analogSticks): the gamepad, or the keys of the stick's
+// directions (controls 16-19), which push it gradually
+static int16_t analogState(unsigned index, unsigned id)
+{
+	auto axis = [](SDL_GameControllerAxis a) { return pad ? (int)SDL_GameControllerGetAxis(pad, a) : 0; };
+	auto dead = [](int v) { return std::abs(v) < 4000 ? 0 : (int)((std::abs(v) - 4000) * (32767.0 / (32767 - 4000))) * (v < 0 ? -1 : 1); };
+	if (index == RETRO_DEVICE_INDEX_ANALOG_BUTTON) {
+		// a trigger assigned to its own axis keeps its travel
+		const int joy = (int)id;
+		for (int i = 0; i < kNumBinds; i++)
+			if (kBinds[i].input == joy)
+				return bindPad[i] >= kTrigger ? (int16_t)std::clamp(axis((SDL_GameControllerAxis)(bindPad[i] - kTrigger)), 0, 32767) : 0;
+		// not one of the game's controls: the trigger itself
+		return joy == RETRO_DEVICE_ID_JOYPAD_L2 ? (int16_t)axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT)
+				: joy == RETRO_DEVICE_ID_JOYPAD_R2 ? (int16_t)axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) : 0;
+	}
+	const bool x = id == RETRO_DEVICE_ID_ANALOG_X;
+	if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT)
+		return (int16_t)dead(axis(x ? SDL_CONTROLLER_AXIS_RIGHTX : SDL_CONTROLLER_AXIS_RIGHTY));
+	static float key[2];
+	const float want = x ? (float)(padBits >> 19 & 1) - (float)(padBits >> 18 & 1) : (float)(padBits >> 17 & 1) - (float)(padBits >> 16 & 1);
+	float& k = key[x ? 0 : 1];
+	k += std::clamp(want - k, -0.2f, 0.2f);	// about five frames from side to side
+	const int v = dead(axis(x ? SDL_CONTROLLER_AXIS_LEFTX : SDL_CONTROLLER_AXIS_LEFTY)) + (int)(k * 32767);
+	return (int16_t)std::clamp(v, -32767, 32767);
+}
+static int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id)
 {
 #ifdef VNBA_NETPLAY
 	if (device == RETRO_DEVICE_JOYPAD && (netplay::running() || netZero)) {	// online: both players, the same on both sides
@@ -683,6 +733,7 @@ static int16_t inputState(unsigned port, unsigned device, unsigned, unsigned id)
 		if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)padBits2;
 		return (padBits2 >> id) & 1;
 	}
+	if (port == 0 && device == RETRO_DEVICE_ANALOG && GAME.analogSticks && !menuOpen) return analogState(index, id);
 	if (port != 0 || device != RETRO_DEVICE_JOYPAD || menuOpen) return 0;
 	if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)padBits;
 	return (padBits >> id) & 1;
@@ -750,6 +801,10 @@ static time_t stateTime(int slot) { struct stat st; return stat(statePath(slot).
 // built-in cheats (the game's profile): values kept in place every frame
 static void applyCheats()
 {
+	if (GAME.machine) {	// another board: its engine applies them
+		for (int i = 0; i < GAME.cheatCount; i++) vnba::game::setCheat(i, cfg.getb(("cheat" + std::to_string(i)).c_str(), false));
+		return;
+	}
 	uint8_t *ram = (uint8_t *)core.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
 	size_t sz = core.retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
 	if (!ram) return;
@@ -835,7 +890,12 @@ public:
 		return l.rfind("es", 0) != 0;
 	}
 	// one renderer (the project's own, always sorting per pixel): no API or sorting choice
-	bool hasRow(VnbaRow row) override { return row != VR_ADVANCED && row != VR_SORT; }
+	bool hasRow(VnbaRow row) override 
+	{
+		const uint32_t h = GAME.hidden;
+		return row != VR_ADVANCED && row != VR_SORT && !(row == VR_REGION && (h & vnba::game::HideRegion))
+				&& !(row == VR_TEXFILTER && (h & vnba::game::HideSmooth2d)) && !(row == VR_DSP && (h & vnba::game::HideDsp));
+	}
 	int cheatCount() override { return GAME.cheatCount; }
 	std::string cheatName(int i) override { return english() ? GAME.cheats[i].en : GAME.cheats[i].es; }
 	std::string value(VnbaRow row) override
@@ -877,7 +937,7 @@ public:
 		return v;
 	}
 #ifdef VNBA_NETPLAY
-	bool netAvailable() override { return vnba::game::profile().lightGuns == 0; }	// (gun positions are not sent yet)
+	bool netAvailable() override { return vnba::game::profile().lightGuns == 0 && !(GAME.hidden & vnba::game::HideOnline); }	// (gun positions are not sent yet)
 	bool netActive() override { return netplay::active(); }
 	std::string netStatus() override
 	{
@@ -1078,7 +1138,7 @@ public:
 	VnbaMenuStatus status() override
 	{
 		VnbaMenuStatus s;
-		if (exists(romPath)) s.rom = GAME.romZip;
+		if (exists(romPath)) s.rom = GAME.discFolder ? romPath.substr(romPath.find_last_of("/\\") + 1) : std::string(GAME.romZip);
 		s.blocks = core.retro_vnba_block_count ? core.retro_vnba_block_count() : 0;
 		s.graphics = useVk ? "Vulkan · " + vkp::deviceName().substr(0, vkp::deviceName().find(" (")) : std::string("OpenGL 4.3") + T(" · por píxel", " · per pixel");
 #ifdef _WIN32
@@ -1122,6 +1182,27 @@ static std::string findExeDir(const char *argv0)
 	while (!d.empty() && (d.back() == '/' || d.back() == '\\')) d.pop_back();
 	(void)argv0;
 	return d;
+}
+// Dreamcast games: the disc image (.chd / .gdi) in the profile's folder, in 'roms' or next to the program
+static std::string findDisc()
+{
+	for (const std::string& dir : { std::string(GAME.discFolder), std::string("roms"), std::string() }) {
+		std::error_code ec;
+		std::string found;
+		const std::string folder = dir.empty() ? path("") : path(dir + "/");
+		for (const auto& e : std::filesystem::directory_iterator(std::filesystem::u8path(folder), ec)) {
+			std::string name = e.path().filename().u8string();
+			std::string low = name;
+			for (char& c : low) c = (char)tolower((unsigned char)c);
+			if (low.size() > 4 && (low.substr(low.size() - 4) == ".chd" || low.substr(low.size() - 4) == ".gdi")
+					&& (found.empty() || low < found)) {
+				found = low;
+				romPath = folder + name;
+			}
+		}
+		if (!found.empty()) return romPath;
+	}
+	return path(std::string(GAME.discFolder) + "/disc.chd");	// (missing: what the messages show)
 }
 static void message(const std::string& es, const std::string& en)
 {
@@ -1196,8 +1277,9 @@ int main(int argc, char **argv)
 	dataDir = path("data");
 	saveDir = path("data/saves");
 	mkdir_p(dataDir.c_str()); mkdir_p(saveDir.c_str());
-	romPath = path(std::string("roms/") + GAME.romZip);
+	romPath = GAME.discFolder ? findDisc() : path(std::string("roms/") + GAME.romZip);
 	if (!exists(romPath) && exists(path(GAME.romZip))) romPath = path(GAME.romZip);
+	vnba::game::setMenusInSpanish(!host.english());
 	const bool generating = getenv("VNBA_GENERATE") != nullptr;
 #ifdef _WIN32
 	_putenv_s("VNBA_DATA_DIR", dataDir.c_str());
@@ -1290,14 +1372,19 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 	core.retro_set_input_state(inputState);
 	core.retro_init();
 
-	if (!exists(romPath))
+	if (!exists(romPath) && GAME.discFolder)
+		message(std::string("No se encuentra el disco. Copia tu imagen .chd o .gdi en la carpeta '") + GAME.discFolder + "'.",
+				std::string("Disc not found. Copy your .chd or .gdi image to the '") + GAME.discFolder + "' folder.");
+	else if (!exists(romPath))
 		message(std::string("No se encuentra roms/") + GAME.romZip + ". Copia tu romset en la carpeta 'roms'.",
 				std::string("roms/") + GAME.romZip + " not found. Copy your romset to the 'roms' folder.");
 	else {
 		retro_game_info gi { romPath.c_str(), nullptr, 0, nullptr };
 		gameLoaded = core.retro_load_game(&gi);
 		if (gameLoaded && hw.context_reset) hw.context_reset();
-		if (!gameLoaded)
+		if (!gameLoaded && GAME.machine)
+			message(GAME.machine->load_error(true), GAME.machine->load_error(false));
+		else if (!gameLoaded)
 			message(std::string("No se ha podido cargar el juego (¿falta data/") + GAME.biosZip + " la primera vez?).",
 					std::string("The game could not be loaded (is data/") + GAME.biosZip + " missing the first time?).");
 	}
@@ -1307,7 +1394,7 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 	if (cfg.getb("update_check", true) && !generating) startUpdateCheck();
 #ifdef VNBA_STATIC_RUNTIME
 	// game code built by an older generator: suggest building it again
-	if (gameLoaded) {
+	if (gameLoaded && !GAME.machine) {
 		const unsigned gv = vnba_module_gen_version();
 		if (gv > 0 && gv < VNBA_GEN_VERSION)
 			pendingNotice = host.T("Hay mejoras para el código del juego: Ajustes > Sistema > Reconstruir el código del juego.",
@@ -1509,7 +1596,13 @@ uniform vec4 col; in vec2 uv; out vec4 color; void main() { color = col; })");
 				else vnba_menu_key(screen, (VnbaKey)(c - '0'));
 			}
 		}
-		padBits = inMenu ? 0 : (uint16_t)(keyBits | readPadGame());
+		padBits = inMenu ? 0 : (keyBits | readPadGame());
+		// tests: VNBA_TEST_PRESS="frame:hexmask:frames,..." presses controls at those game frames
+		if (static const char *press = getenv("VNBA_TEST_PRESS"); press && !inMenu)
+			for (const char *q = press; q; q = strchr(q, ','), q = q ? q + 1 : nullptr) {
+				int at = 0, len = 0; unsigned mask = 0;
+				if (sscanf(q, "%d:%x:%d", &at, &mask, &len) == 3 && gameFrames >= at && gameFrames < at + len) padBits |= mask;
+			}
 		if (testPad >= 0) {	// tests: drive the virtual gamepad
 			static SDL_Joystick *vj = SDL_JoystickOpen(testPad);
 			static int t = 0; t++;

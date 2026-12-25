@@ -31,11 +31,25 @@ struct Cheat { const char *es, *en; uint32_t addr; uint32_t value; int size; boo
 // the game's inputs on the JVS I/O board: a NAOMI key bit and its name ("" = no name)
 struct Button { uint32_t naomiKey; const char *name; };
 
+// a control the player can reassign (Settings > Controls), for games whose controls are not the
+// base's list (four buttons, START, coin, directions, test, service). 'input' is the libretro joypad
+// button it drives, or 16-19: the left stick up / down / left / right (from the keyboard);
+// key: SDL scancode; pad: SDL gamepad button, 100 + axis for the triggers, -1 none
+struct Control { const char *id, *es, *en; int input; int key, pad; };
+
 enum class Widescreen { Off, Cull, Stretch };
 
 // the ROM board: a plain "M2" board (the default), an M2 with the 315-5881 decryption chip (key)
 // or an M1 board (compressed and encrypted DMA, key)
-enum class Board { M2, M2Crypt, M1, Atomiswave };
+enum class Board { M2, M2Crypt, M1, Atomiswave, Dreamcast };
+
+// Board::Dreamcast: the console's settings the game reads (its flash and its video cable)
+struct DreamcastSettings {
+	int region = 2;			// 0 Japan, 1 USA, 2 Europe
+	int language = 1;		// 0 Japanese, 1 English, 2 German, 3 French, 4 Spanish, 5 Italian
+	int broadcast = 0;		// 0 NTSC (60 Hz), 1 PAL
+	bool vga = true;		// VGA cable: 640x480 progressive (the game must support it)
+};
 
 // a game setting of its own, shown in Settings > Game (stored in vnba.ini as game_<key>);
 // the game's code reads it with option(index)
@@ -48,6 +62,8 @@ struct Option {
 	int defaultValue;
 	const char *helpEs, *helpEn;
 };
+
+struct Machine;
 
 struct Profile
 {
@@ -129,6 +145,32 @@ struct Profile
 	// the FPSCR the game runs with (0 = PR=0 SZ=0 RM=1 DN=1, 0x00040001); the generator decodes
 	// with it and with its SZ=1 variant
 	uint32_t fpscrDefault;
+
+	// ---- Dreamcast games (Board::Dreamcast) ----
+	// the disc image (.chd / .gdi) is looked for in this folder next to the program, then in 'roms';
+	// romZip is the text shown for it ("dreamcast/*.chd"), sets / bios are not used
+	const char *discFolder;
+	const char *discProduct;	// the product number the profile is for ("T23001D")
+	void (*dreamcast)(DreamcastSettings& s);	// before each boot: the console's settings (optional)
+
+	// ---- controls (optional) ----
+	const Control *controls;	// instead of the base's list
+	int controlCount;
+	bool analogSticks;			// the game reads the sticks and triggers as analog values (the left
+								// stick then does not press the directions)
+
+	// ---- the menus (optional) ----
+	const char *boardName;		// launcher: "SEGA NAOMI" if null
+	uint32_t hidden;			// rows this game has no use for: Hide* flags
+
+	// ---- another board (optional) ----
+	const Machine *machine;		// its engine, instead of the runtime (vnba_machine.h)
+};
+enum : uint32_t {
+	HideOnline = 1,			// online play
+	HideRegion = 2,			// the cabinet's region
+	HideSmooth2d = 4,		// smooth 2D images
+	HideDsp = 8,			// the sound chip's effects
 };
 
 const Profile& profile();
@@ -138,9 +180,16 @@ inline uint32_t gameFpscr() { return profile().fpscrDefault ? profile().fpscrDef
 int titleIndex();
 void setTitleIndex(int index);
 
+// the menus' language (set by the program), for options that follow it
+bool menusInSpanish();
+void setMenusInSpanish(bool es);
+
 // the current value of the game's option 'index' (set by the program from its settings)
 int option(int index);
 void setOption(int index, int value);
+// built-in cheat 'index' is on (set by the program), for a Machine: it applies its own cheats
+bool cheat(int index);
+void setCheat(int index, bool on);
 
 // a byte of the cabinet EEPROM's system (offset 2-17) or game record, in both copies, with the CRC
 void eepromWrite(uint8_t *eeprom, uint32_t offset, uint8_t value);

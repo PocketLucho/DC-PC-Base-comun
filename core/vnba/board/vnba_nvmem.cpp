@@ -12,6 +12,7 @@
 #include "oslib/storage.h"
 #include "stdclass.h"
 #include "serialize.h"
+#include "vnba/dc/vnba_dc.h"
 #include <nowide/cstdio.hpp>
 #include <memory>
 #include <vector>
@@ -210,6 +211,10 @@ bool loadFiles()
 
 void saveFiles()
 {
+	if (settings.platform.isConsole()) {	// the Dreamcast's flash
+		vnba::dc::saveFlash();
+		return;
+	}
 	const std::string path = sramPath();
 	FILE *f = nowide::fopen(path.c_str(), "wb");
 	if (f == nullptr) {

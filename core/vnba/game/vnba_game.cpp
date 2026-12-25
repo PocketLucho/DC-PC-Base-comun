@@ -5,8 +5,10 @@
 namespace vnba::game {
 namespace {
 int values[32];
+bool cheats[32];
 int title;
 bool initialized;
+bool spanish;
 void init()
 {
 	if (initialized) return;
@@ -29,6 +31,12 @@ void setOption(int index, int value)
 	if (index >= 0 && index < 32)
 		values[index] = value;
 }
+
+bool cheat(int index) { return index >= 0 && index < 32 && cheats[index]; }
+void setCheat(int index, bool on) { if (index >= 0 && index < 32) cheats[index] = on; }
+
+bool menusInSpanish() { return spanish; }
+void setMenusInSpanish(bool es) { spanish = es; }
 
 int titleIndex() { return title; }
 void setTitleIndex(int index) { title = index; initialized = false; }

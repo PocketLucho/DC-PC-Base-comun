@@ -16,6 +16,7 @@
 //   0x7C-0x7F  operand cache used as on-chip RAM (8 KB, when CCR.ORA is set)
 // Registers are RegisterBank objects (hw/hwreg.h): a value array per module with per-register
 // writable bits and optional handlers. Save states keep Flycast's layout.
+#include "vnba/dc/vnba_dc.h"
 #include "types.h"
 #include "hw/vnba_mmio_log.h"
 #include "hw/sh4/sh4_mmr.h"
@@ -213,11 +214,12 @@ namespace {
 void writePdtra(u32, u16 data)
 {
 	BSC_PDTRA.full = data;
-	NaomiBoardIDWrite(data);
+	if (!settings.platform.isConsole())
+		NaomiBoardIDWrite(data);
 }
 u16 readPdtra(u32)
 {
-	return NaomiBoardIDRead();
+	return settings.platform.isConsole() ? vnba::dc::readPdtra() : NaomiBoardIDRead();	// (Dreamcast: the video cable)
 }
 }
 

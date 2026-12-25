@@ -13,6 +13,7 @@
 //   VNBA_BIOS_BOOT=1          ignore the snapshot and boot through the BIOS
 #include "aot_boot.h"
 #include "vnba/game/vnba_game.h"
+#include "vnba/dc/vnba_dc.h"
 #include "types.h"
 #include "serialize.h"
 #include "stdclass.h"
@@ -31,6 +32,9 @@
 #include <vector>
 #include <iterator>
 #include <cmath>
+
+// Dreamcast games start from their disc in an instant: no boot snapshot
+static bool consoleGame() { return vnba::game::profile().board == vnba::game::Board::Dreamcast; }
 
 namespace {
 
@@ -100,6 +104,8 @@ void init()
 	if (checked)
 		return;
 	checked = true;
+	if (consoleGame())
+		return;
 	if (const char *p = getenv("VNBA_BOOT_SNAPSHOT"))
 		path = p;
 	else
@@ -193,7 +199,9 @@ bool aot_boot_use_fallback()
 // After a reset the machine restarts from the BIOS entry point: boot from the snapshot again.
 void aot_boot_rearm()
 {
-	if (!checked)
+	if (consoleGame())
+		vnba::dc::bootRearm();
+	if (!checked || consoleGame())
 		return;
 	restored = false;
 	if (!available && getenv("VNBA_BIOS_BOOT") == nullptr)
@@ -203,6 +211,12 @@ void aot_boot_rearm()
 bool aot_boot_hook(u32 pc)
 {
 	init();
+	if (consoleGame()) {
+		if (!vnba::dc::bootHook(pc))
+			return false;
+		applyGamePatches();
+		return true;
+	}
 	if (available && !restored)
 	{
 		restored = true;
@@ -285,6 +299,8 @@ bool aot_boot_hook(u32 pc)
 bool aot_boot_pending()
 {
 	init();
+	if (consoleGame())
+		return vnba::dc::bootPending();
 	return available ? !restored : !captured;
 }
 
@@ -295,6 +311,8 @@ bool aot_boot_bios_free()
 
 bool aot_bios_window(u32 addr)
 {
+	if (consoleGame())
+		return true;
 	for (const Window& w : BIOS_WINDOWS)
 		if (addr >= w.start && addr < w.start + w.size)
 			return true;

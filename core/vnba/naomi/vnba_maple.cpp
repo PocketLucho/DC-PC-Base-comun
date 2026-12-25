@@ -23,6 +23,7 @@
 // except that the unused Dreamcast controllers and memory cards Flycast puts on buses B and C
 // are not saved any more (they are skipped when an older state is loaded).
 #include "vnba_atomiswave.h"
+#include "vnba/dc/vnba_dc.h"
 #include "types.h"
 #include "hw/maple/maple_if.h"
 #include "hw/maple/maple_cfg.h"
@@ -927,8 +928,25 @@ void doDma()
 			}
 			const u32 head = swap ? SWAP32(frame[0]) : frame[0];
 			const bool aw = settings.platform.isAtomiswave();	// controllers on buses A and B
-			auto *dev = aw ? nullptr : busDevice(bus);
-			if (dev != nullptr || (aw && bus < 2))
+			const bool console = settings.platform.isConsole();	// Dreamcast: controller and memory card
+			auto *dev = aw || console ? nullptr : busDevice(bus);
+			u32 dcBuf[256];
+			int dcLen = -1;
+			if (console) {
+				u32 dcIn[256];
+				for (u32 i = 0; i < words; i++)
+					dcIn[i] = swap ? SWAP32(frame[i]) : frame[i];
+				dcLen = vnba::dc::mapleDma(bus, dcIn, words * 4, dcBuf);
+			}
+			if (dcLen > 0) {
+				bytesIn += words * 4 + 3;
+				bytesOut += dcLen + 3;
+				if (swap)
+					for (int i = 0; i < dcLen / 4; i++)
+						dcBuf[i] = SWAP32(dcBuf[i]);
+				mapleDmaOut.emplace_back(reply, std::vector<u32>(dcBuf, dcBuf + dcLen / 4));
+			}
+			else if (dev != nullptr || (aw && bus < 2))
 			{
 				static u32 inBuf[256];
 				const u32 *data = frame;

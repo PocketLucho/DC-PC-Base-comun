@@ -24,9 +24,22 @@ function Fail($es, $en) { Write-Host ""; Write-Host "ERROR: $es" -ForegroundColo
 
 Say '@GAME_TITLE@: construcción del código del juego' '@GAME_TITLE@: building the game code'
 
-# 1. ROMs: the games of this program whose ROM is there (id:romzip)
+# 1. ROMs: the games of this program whose ROM is there (id:romzip[,romzip2...], or id:folder/ for a
+#    Dreamcast disc, .chd / .gdi)
+function Have-Rom($list) {
+	foreach ($z in ($list -split ',')) {
+		if ($z.EndsWith('/')) {
+			foreach ($d in @((Join-Path $root $z.TrimEnd('/')), (Join-Path $root 'roms'), $root)) {
+				if ((Test-Path $d) -and @(Get-ChildItem -LiteralPath $d -File | Where-Object { $_.Extension -in '.chd', '.gdi' }).Count -gt 0) { return $true }
+			}
+		}
+		elseif ((Test-Path (Join-Path $root "roms\$z")) -or (Test-Path (Join-Path $root $z))) { return $true }
+	}
+	return $false
+}
 $titles = @('@GAME_TITLES@' -split ' ' | Where-Object { $_ } | ForEach-Object { $p = $_ -split ':'; [pscustomobject]@{ Id = $p[0]; Zip = $p[1] } })
-$todo = @($titles | Where-Object { (Test-Path (Join-Path $root "roms\$($_.Zip)")) -or (Test-Path (Join-Path $root $_.Zip)) })
+$todo = @($titles | Where-Object { Have-Rom $_.Zip })
+foreach ($t in $titles) { if ($todo -notcontains $t) { Write-Host "   (no está $($t.Zip): $($t.Id) no se construye / $($t.Zip) is not there: $($t.Id) is skipped)" -ForegroundColor DarkGray } }
 if ($todo.Count -eq 0) {
 	Fail "No se encuentra roms\@GAME_ROM_ZIP@. Copia tu romset en la carpeta 'roms'." "roms\@GAME_ROM_ZIP@ not found. Copy your romset to the 'roms' folder."
 }
@@ -69,7 +82,7 @@ $id = $t.Id
 $seeds = if (Test-Path (Join-Path $builder "seeds_$id.txt")) { "builder\seeds_$id.txt" } else { 'builder\seeds.txt' }
 
 # 3. Generate C++ from the ROM (runs the game up to its entry point and decodes its code)
-Say "${id}: generando el código C++ a partir de tu ROM (la primera vez arranca la BIOS: unos minutos)..." "${id}: generating C++ code from your ROM (the first time it boots the BIOS: a few minutes)..."
+Say "${id}: generando el código C++ a partir de tu ROM (unos minutos)..." "${id}: generating C++ code from your ROM (a few minutes)..."
 if (Test-Path $genDir) { Remove-Item -Recurse -Force $genDir }
 New-Item -ItemType Directory -Force -Path $genDir | Out-Null
 $env:VNBA_AOT = '1'
@@ -90,7 +103,7 @@ if (Test-Path $objDir) { Remove-Item -Recurse -Force $objDir }
 New-Item -ItemType Directory -Force -Path $objDir | Out-Null
 Push-Location $builder
 try {
-	& mingw32-make.exe "-j$jobs" --no-print-directory "OUT=../${id}_game.dll"
+	& mingw32-make.exe "-j$jobs" --no-print-directory "ID=$id"
 	if ($LASTEXITCODE -ne 0) { Fail "Error de compilación." "Compilation error." }
 } finally { Pop-Location }
 

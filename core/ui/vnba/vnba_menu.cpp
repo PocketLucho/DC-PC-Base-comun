@@ -626,8 +626,9 @@ void drawLauncher(double t)
 {
 	backdrop(t);
 	float x = 80 * S;
-	text(F_BOLD, (int)(24 * S), x, 64 * S, T("SEGA NAOMI  ·  RECOMPILACIÓN ESTÁTICA", "SEGA NAOMI  ·  STATIC RECOMPILATION"), kHolo, 0.95f, 0, 3 * S);
 	const vnba::game::Profile& g = vnba::game::profile();
+	const std::string header = std::string(g.boardName ? g.boardName : "SEGA NAOMI") + T("  ·  RECOMPILACIÓN ESTÁTICA", "  ·  STATIC RECOMPILATION");
+	text(F_BOLD, (int)(24 * S), x, 64 * S, header.c_str(), kHolo, 0.95f, 0, 3 * S);
 	text_glow(F_TITLE, (int)(76 * S), x - 4 * S, 96 * S, g.menuTitle[0], kGold, kOrange, 0.12f, 0, 4 * S, (int)(8 * S));
 	float nw = text_w(F_TITLE, (int)(76 * S), g.menuTitle[1], 4 * S);
 	text_glow(F_TITLE, (int)(76 * S), x - 4 * S, 176 * S, g.menuTitle[1], kGold, kOrange, 0.12f, 0, 4 * S, (int)(8 * S));

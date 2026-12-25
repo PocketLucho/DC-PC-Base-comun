@@ -5,6 +5,8 @@
 #endif
 #include "d3d_present.h"
 #include "vnba/render/vnba_d3d11_api.h"
+#include "vnba/game/vnba_game.h"
+#include "vnba/game/vnba_machine.h"
 #include <SDL_syswm.h>
 #include <windows.h>
 #include <d3d11.h>
@@ -28,6 +30,17 @@ ID3D11RenderTargetView *rtv;
 UINT bufW, bufH, swapFlags;
 bool flipModel, tearing, vsyncOn = true;
 VnbaD3D11Host hostInfo {};
+// the renderer that uses the device: the runtime's, or the one of the game's own board
+void setHost(const VnbaD3D11Host *h)
+{
+	if (const vnba::game::Machine *m = vnba::game::profile().machine) m->d3d11_set_host(h);
+	else vnba_d3d11_set_host(h);
+}
+bool prepare(char *error, int size)
+{
+	const vnba::game::Machine *m = vnba::game::profile().machine;
+	return m ? m->d3d11_prepare(error, size) : vnba_d3d11_prepare(error, size);
+}
 std::string gpuName;
 
 ID3D11VertexShader *vsQuad;
@@ -313,17 +326,17 @@ bool init(SDL_Window *window, bool vsync, std::string& error)
 		return false;
 
 	// the renderer's shaders first: if they cannot be built, OpenGL is used instead
-	vnba_d3d11_set_host(&hostInfo);
+	setHost(&hostInfo);
 	char why[2048] = "";
-	if (!vnba_d3d11_prepare(why, sizeof(why))) {
+	if (!prepare(why, sizeof(why))) {
 		error = std::string("shaders: ") + why;
-		vnba_d3d11_set_host(nullptr);
+		setHost(nullptr);
 		return false;
 	}
 	std::vector<char> vs, ps1, ps2, ps3;
 	if (!compileShader("vsQuad", "vs_5_0", vs, error) || !compileShader("psCopy", "ps_5_0", ps1, error)
 			|| !compileShader("psFxaa", "ps_5_0", ps2, error) || !compileShader("psColor", "ps_5_0", ps3, error)) {
-		vnba_d3d11_set_host(nullptr);
+		setHost(nullptr);
 		return false;
 	}
 	dev->CreateVertexShader(vs.data(), vs.size(), nullptr, &vsQuad);
@@ -355,7 +368,7 @@ bool init(SDL_Window *window, bool vsync, std::string& error)
 	dev->CreateRasterizerState(&rd, &raster);
 	if (!vsQuad || !psCopy || !psFxaa || !psColor || !quadCB || !linearSampler || !alphaBlend || !raster) {
 		error = "presentation resources";
-		vnba_d3d11_set_host(nullptr);
+		setHost(nullptr);
 		return false;
 	}
 	return true;
@@ -405,7 +418,8 @@ void present(const Frame& f)
 
 	if (f.game) {
 		uint32_t iw, ih, w, h;
-		ID3D11ShaderResourceView *v = vnba_d3d11_frame(&iw, &ih, &w, &h);
+		const vnba::game::Machine *m = vnba::game::profile().machine;
+		ID3D11ShaderResourceView *v = m ? (ID3D11ShaderResourceView *)m->d3d11_frame(&iw, &ih, &w, &h) : vnba_d3d11_frame(&iw, &ih, &w, &h);
 		if (v && iw && ih) {
 			dc->OMSetBlendState(nullptr, nullptr, 0xffffffff);
 			dc->PSSetShader(f.fxaa ? psFxaa : psCopy, nullptr, 0);
@@ -450,7 +464,7 @@ void present(const Frame& f)
 
 void shutdown()
 {
-	vnba_d3d11_set_host(nullptr);
+	setHost(nullptr);
 	release(menuC.srv); release(menuC.tex); menuC = Canvas();
 	release(osdC.srv); release(osdC.tex); osdC = Canvas();
 	release(shotTex);

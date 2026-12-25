@@ -1,7 +1,6 @@
 // VIRTUA NBA - RECOMP: the settings the emulated board reads (cfg/option.h), for the project's
 // runtime (phase 2, milestone 6). Replaces Flycast's shell/libretro/option.cpp. The values are
 // Flycast's defaults; vnba_libretro.cpp sets the ones the frontend chooses (readOptions).
-// Also here: the Dreamcast-only hooks some remaining code still names.
 #include "types.h"
 #include "cfg/option.h"
 #include "hw/sh4/sh4_if.h"
@@ -47,8 +46,4 @@ Option<float> ExtraDepthScale("", 1.f);
 IntOption Sh4Clock("", 200);
 
 } // namespace config
-
-// Dreamcast parts some remaining code still calls
-void DYNACALL reios_trap(Sh4Context *, u32) {}		// HLE BIOS trap opcode: no HLE BIOS
-void libCore_CDDA_Sector(s16 *sector) { memset(sector, 0, 2352); }	// CD audio: no drive
 
